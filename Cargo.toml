@@ -3,7 +3,7 @@ name = "gatelord"
 version = "0.1.0"
 edition = "2024"
 
-description = "Central SSH access list for your own servers"
+description = "SSH authentication for your own servers"
 license = "GPL-3.0-or-later"
 
 [dependencies]

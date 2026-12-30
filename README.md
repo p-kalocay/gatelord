@@ -1,6 +1,6 @@
 # gatelord
 
-Central SSH access list for your own servers. Access is changed in one place; each server keeps a verified copy of the list.
+SSH authentication for your own servers: decides who may log in to which server, as which account. Access is changed in one place; each server keeps a verified copy of the allow list.
 
 **Status: early. Nothing works yet.**
 
