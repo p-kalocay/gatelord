@@ -7,6 +7,8 @@ Read [security.md](security.md) before you install a server.
 ## Build
 
 ```bash
+git clone https://github.com/p-kalocay/gatelord
+cd gatelord
 cargo build --release      # makes target/release/gatelord
 ```
 
@@ -44,6 +46,14 @@ The signed list is now in `/var/lib/gatelord/public/current/` (`list` and `list.
 nginx -t && systemctl reload nginx
 ```
 
+`nginx.conf` must include `conf.d/*.conf` inside `http { }`, or the file is silently ignored. Stock Arch does not: run `mkdir -p /etc/nginx/conf.d`, copy the file, and add `include /etc/nginx/conf.d/*.conf;` inside `http { }`. Then test from a machine that the `allow` line lets in (others get 403):
+
+```bash
+curl https://gatelord.example.com/list      # with your own CA: add --cacert ca.crt
+```
+
+It must print the list, starting with `serial =`.
+
 5. Sign it again every hour. A server refuses a list signed more than 7 days ago.
 
 ```bash
@@ -53,7 +63,26 @@ systemctl enable --now gatelord-resign.timer
 systemctl start gatelord-resign.service      # must succeed
 ```
 
+The unit runs `publish --resign` with the default paths: `--list /etc/gatelord/list.toml`, `--key /etc/gatelord/list_key`, `--out /var/lib/gatelord/public`. If you publish with other paths, add them to `ExecStart`, and change `ReadWritePaths` in the unit and `root` in nginx to match. The unit cannot see `/home` (`ProtectHome=yes`).
+
 Back up `/etc/gatelord/`, and encrypt the backup. Whoever has `list_key` decides who gets into your servers.
+
+### Look after the publisher
+
+**Update the program:** in the source folder:
+
+```bash
+git pull
+cargo build --release
+install -m 755 target/release/gatelord /usr/local/bin/gatelord
+cp dist/gatelord-resign.service dist/gatelord-resign.timer /etc/systemd/system/   # if you did not edit them
+systemctl daemon-reload
+systemctl start gatelord-resign.service      # must succeed
+```
+
+**Renew the TLS certificate before it expires.** Put the new certificate and key at the paths in the nginx file, run `nginx -t && systemctl reload nginx`, and test with `curl` as above. Servers count an expired certificate as "unreachable": nothing fails, and list logins stop when their copy is 7 days old.
+
+If you replace your own CA, first run `install` on every server with a `--ca` file that holds both the old and the new CA certificate.
 
 ## Server
 
@@ -87,6 +116,8 @@ Back up `/etc/gatelord/`, and encrypt the backup. Whoever has `list_key` decides
   --signer list_key.pub --ca ca.crt --user-ca user_ca.pub --dry-run
 ```
 
+A passing dry run does not guarantee that the install passes. The download as the `gatelord-fetch` user, the check that `sshd` really uses gatelord's settings (nothing set before them) and the `sshd` restart happen only for real. If one fails, the previous state is restored.
+
 4. Run it again without `--dry-run`. On success it may print a note, or nothing.
 5. Keep that session open. Log in from a second terminal.
 
@@ -94,6 +125,12 @@ Back up `/etc/gatelord/`, and encrypt the backup. Whoever has `list_key` decides
 /usr/local/lib/gatelord/gatelord principals root      # names allowed
 /usr/local/lib/gatelord/gatelord keys root            # keys allowed
 systemctl list-timers gatelord-fetch.timer
+```
+
+The timer runs `fetch`, which succeeds when the publisher is unreachable. `fetch --require` fails instead; `install` uses it to prove that the download works. To check that by hand:
+
+```bash
+runuser -u gatelord-fetch -- /usr/local/lib/gatelord/gatelord fetch --require
 ```
 
 ### What install changes
@@ -131,9 +168,9 @@ It leaves or restores the previous state. If it prints `RESTORE INCOMPLETE`, che
 | the list gives root no access, or `PermitRootLogin`, `PubkeyAuthentication`, `AllowUsers`, `AllowGroups`, `DenyUsers` or `DenyGroups` would keep you out of `root` | fix it, or `--allow-no-root` |
 | a `Match` block in `sshd_config` or an included file sets something that decides who gets in, or gatelord cannot follow an `Include` | remove it, or `--allow-match` |
 | `--user-ca` would replace other keys in `TrustedUserCAKeys` | `--replace-user-ca` |
-| `AuthorizedKeysCommand` or `AuthorizedPrincipalsCommand` is already set (LDAP or SSSD tools, or a systemd `userdbctl` drop-in, do this) | `--replace-ssh-commands`. Logins that depend on that command end; `uninstall` brings it back |
+| `AuthorizedKeysCommand` or `AuthorizedPrincipalsCommand` is already set (LDAP or SSSD tools do this. Stock Arch ships a systemd `userdbctl` drop-in that sets `AuthorizedKeysCommand`, so you need the option there) | `--replace-ssh-commands`. Logins that depend on that command end; `uninstall` brings it back |
 | `curl` is missing or older than 8.4 | install a newer `curl` |
-| the list cannot be downloaded or verified, also as the `gatelord-fetch` user | fix the URL, certificate, key or network. An AppArmor profile that keeps `curl` from reading the `--ca` file does this too |
+| the list cannot be downloaded or verified, also as the `gatelord-fetch` user | fix the URL, certificate, key or network. An AppArmor profile that keeps `curl` from reading the `--ca` file does this too. A URL that redirects shows up as `bad or missing signature`: redirects are not followed |
 | `sshd -t` already fails, or another setting comes before gatelord's | fix `sshd_config` |
 
 ### Change settings or update the program
@@ -148,8 +185,8 @@ Run `install` again, from the new program, with **all** the options. Leaving out
 | `list has expired` | the publisher's `gatelord-resign.timer`, and the server's way to the publisher |
 | `list is signed in the future` | the clocks |
 | changes do not arrive | did you run `gatelord publish`? Then `journalctl -u gatelord-fetch.service` |
-| `server unreachable, keeping the last copy` | the URL, network, certificate |
-| `download rejected, keeping the last copy` | bad signature, older number or bad clock. Once, right after a publish, it can be a switch between the two downloads |
+| `server unreachable, keeping the last copy` | the URL, the network, the TLS certificate (expired?) |
+| `download rejected, keeping the last copy` | bad signature, older number or bad clock. A URL that redirects also shows up like this. Once, right after a publish, it can be a switch between the two downloads |
 | `download rejected, ... cannot get list` or `list.sig` | the web server answers with an error. 404: the URL, or the file is missing on the publisher (run `gatelord publish`). 403: nginx `allow`, or file permissions |
 | nginx answers 403 | the `allow` lines, or folder permissions under `/var/lib/gatelord`. `publish` opens the folders it creates to readers, whatever the `umask`; folders that already existed keep their mode (`chmod 755`) |
 | `run it as: systemctl start gatelord-fetch.service` | do that; `fetch` must run as `gatelord-fetch` |
@@ -163,4 +200,4 @@ As root on the server. Read [security.md](security.md#way-back) first.
 /usr/local/lib/gatelord/gatelord uninstall
 ```
 
-It refuses when `root` has no key of its own in `authorized_keys` (a line without options), unless you pass `--allow-no-root`. It does not count password login or certificate authorities. A publisher on the same machine keeps its key, list and output.
+It refuses when `root` has no key of its own in `authorized_keys` (a line without options). It also refuses, even with such a key, when `sshd` settings keep root out (`PermitRootLogin no` or `forced-commands-only`, `PubkeyAuthentication no`, `AllowUsers`, `AllowGroups`, `DenyUsers`, `DenyGroups`). `--allow-no-root` overrides both. It does not count password login or certificate authorities. A publisher on the same machine keeps its key, list and output.
