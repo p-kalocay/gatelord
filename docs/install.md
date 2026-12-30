@@ -14,9 +14,18 @@ cargo build --release      # makes target/release/gatelord
 
 Built with Rust 1.97; older versions are not tested. The program uses the system's C library, so build on a system that is not newer than your servers. A build on a rolling distro needed glibc 2.39: Debian 13 has it, Debian 12 does not.
 
+The commands below use paths in the source folder. If you build on another machine, copy the files over:
+
+| To | Copy | Then |
+|---|---|---|
+| publisher | `target/release/gatelord` and the `dist/` folder, into one folder, keeping these paths | run the publisher commands from that folder |
+| server | the [files listed below](#files-to-copy-to-the-server), all into one folder | run the server commands from that folder |
+
 ## Publisher
 
-Needs: OpenSSH (`ssh-keygen`), a web server (nginx here), a TLS certificate for its name, and systemd. Do all of it as root, with the files from `dist/`.
+Needs: OpenSSH (`ssh-keygen`), a web server (nginx here), a TLS certificate, and systemd. Do all of it as root, with the files from `dist/`.
+
+gatelord does not make the TLS certificate; get it yourself, from your own CA or a public one. It must be valid for the name or IP address you give servers in `--url`. `dist/nginx.conf` expects it at `/etc/nginx/tls/gatelord.crt`, and its key at `/etc/nginx/tls/gatelord.key`.
 
 1. Install the program. The unit in `dist/` expects this path.
 
@@ -69,11 +78,9 @@ Back up `/etc/gatelord/`, and encrypt the backup. Whoever has `list_key` decides
 
 ### Look after the publisher
 
-**Update the program:** in the source folder:
+**Update the program:** build the new version (`git pull`, then `cargo build --release`), copy it over as under [Build](#build), and run on the publisher, from that folder:
 
 ```bash
-git pull
-cargo build --release
 install -m 755 target/release/gatelord /usr/local/bin/gatelord
 cp dist/gatelord-resign.service dist/gatelord-resign.timer /etc/systemd/system/   # if you did not edit them
 systemctl daemon-reload
@@ -105,10 +112,16 @@ If you replace your own CA, first run `install` on every server with a `--ca` fi
 | the CA certificate that signed the publisher's TLS certificate | `--ca` | if it is your own CA. With it, only this CA is trusted for the download |
 | the public key of your SSH user CA (one key) | `--user-ca` | if people log in with certificates |
 
+A certificate works when one of its principals is the person's name in the list. For a person `dana`, with your CA key `user_ca`:
+
+```bash
+ssh-keygen -s user_ca -I dana -n dana -V +1d dana.pub      # makes dana-cert.pub, valid for a day
+```
+
 ### Steps
 
 1. Put an emergency key in root's `authorized_keys` and test it ([security.md](security.md#emergency-key)).
-2. On the publisher, list the server. Give at least one person access to `root`, or install stops.
+2. On the publisher, add the server to the list (a section such as `[web1.root]`) **and run `gatelord publish`**: servers only see the published list. Give at least one person access to `root`, or install stops.
 3. On the server, as root, try it. `--dry-run` downloads the list and checks, and prints what it would write. It changes nothing.
 
 ```bash
@@ -119,7 +132,19 @@ If you replace your own CA, first run `install` on every server with a `--ca` fi
 A passing dry run does not guarantee that the install passes. The download as the `gatelord-fetch` user, the check that `sshd` really uses gatelord's settings (nothing set before them) and the `sshd` restart happen only for real. If one fails, the previous state is restored.
 
 4. Run it again without `--dry-run`. On success it may print a note, or nothing.
-5. Keep that session open. Log in from a second terminal.
+5. Keep that session open until the logins work. From a second terminal, on your own machine:
+
+```bash
+ssh root@web1                        # as a person the list allows
+ssh -F none -o IdentitiesOnly=yes -o IdentityAgent=none -i emergency_key root@web1
+ssh-keygen -t ed25519 -N '' -f unlisted_key      # a throwaway key that is nowhere
+ssh -F none -o IdentitiesOnly=yes -o IdentityAgent=none -i unlisted_key root@web1
+rm unlisted_key unlisted_key.pub
+```
+
+The first two must log in; the last must fail with `Permission denied`. `-F none` skips your `ssh` settings, so only the named key is offered; if `web1` is a name from those settings, use the address.
+
+Then on the server:
 
 ```bash
 /usr/local/lib/gatelord/gatelord principals root      # names allowed
@@ -144,7 +169,7 @@ runuser -u gatelord-fetch -- /usr/local/lib/gatelord/gatelord fetch --require
 | local copy of the list | `/var/lib/gatelord/copy/` |
 | system users | `gatelord-fetch` (downloads), `gatelord-lookup` (answers `sshd`) |
 
-It restarts (not reloads) the SSH service.
+It restarts (not reloads) the SSH service. Before each restart it runs `systemctl reset-failed`, so that several runs in a row do not reach systemd's start limit. If `sshd -t` fails while SSH is stopped, it still tries to start it.
 
 In `sshd`, gatelord sets:
 
@@ -201,3 +226,18 @@ As root on the server. Read [security.md](security.md#way-back) first.
 ```
 
 It refuses when `root` has no key of its own in `authorized_keys` (a line without options). It also refuses, even with such a key, when `sshd` settings keep root out (`PermitRootLogin no` or `forced-commands-only`, `PubkeyAuthentication no`, `AllowUsers`, `AllowGroups`, `DenyUsers`, `DenyGroups`). `--allow-no-root` overrides both. It does not count password login or certificate authorities. A publisher on the same machine keeps its key, list and output.
+
+### Remove the publisher
+
+Uninstall the servers first: without a publisher, list logins stop when their copy is 7 days old. Then, as root on the publisher:
+
+```bash
+systemctl disable --now gatelord-resign.timer
+rm /etc/systemd/system/gatelord-resign.service /etc/systemd/system/gatelord-resign.timer
+systemctl daemon-reload
+rm /etc/nginx/conf.d/gatelord.conf
+nginx -t && systemctl reload nginx
+rm /usr/local/bin/gatelord
+```
+
+`/etc/gatelord/` (with the signing key) and `/var/lib/gatelord/public/` are your data and stay. Delete them yourself if you no longer want them.

@@ -58,7 +58,7 @@ Do not put it in the allow list. It is not removed by anything gatelord does.
 |---|---|
 | you can log in as root | `/usr/local/lib/gatelord/gatelord uninstall` ([install.md](install.md#remove)) |
 | gatelord refuses you | log in with the emergency key, then `uninstall` or fix the cause |
-| no SSH login works | use the machine's console: delete `/etc/ssh/sshd_config.d/00-gatelord.conf`, then `systemctl restart ssh` (or `sshd`) |
+| no SSH login works | use the machine's console: delete `/etc/ssh/sshd_config.d/00-gatelord.conf`, then `systemctl reset-failed ssh` and `systemctl restart ssh` (or `sshd`) |
 
 `uninstall` ends all access that exists only through the list. Password login and your other `sshd` settings apply again.
 

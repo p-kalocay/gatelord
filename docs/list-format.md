@@ -46,7 +46,7 @@ A certificate principal equal to the account name (for example `root`) is not en
 |---|---|
 | Names (person, server, account) | letters, digits, `.`, `_`, `-`; not starting with `.` or `-`; at most 64 characters |
 | Names with a dot | quote them: `["web1.lab".deploy]` |
-| Reserved server names | `people`, `serial`, `issued`. `check` and `publish` refuse them |
+| Reserved server names | `people`, `serial`, `issued`. `check` and `publish` fail on them. A `[people.<account>]` section is read as a person, so the message is `people.<account>: unknown field "allow"` |
 | Key types | `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com` |
 | Key lines | `type base64 [comment]`. No `authorized_keys` options. The comment is dropped |
 | Size | at most 1 MiB |
