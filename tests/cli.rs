@@ -79,6 +79,27 @@ fn publish_under_a_strict_umask_is_still_readable_by_the_web_server() {
 }
 
 #[test]
+fn publish_through_a_missing_directory_leaves_existing_modes_alone() {
+    let dir = TempDir::new("dotdot");
+    let (key, list) = (dir.path("key"), dir.path("list.toml"));
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f", &key])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    fs::write(&list, "[web1.deploy]\nallow = []\n").unwrap();
+    let private = dir.path("priv");
+    DirBuilder::new().mode(0o700).create(&private).unwrap();
+    let out = dir.path("nope/../priv");
+
+    let published = gatelord(&["publish", "--list", &list, "--key", &key, "--out", &out]);
+    assert!(published.status.success(), "{published:?}");
+
+    let mode = fs::metadata(&private).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+}
+
+#[test]
 fn help_and_version_succeed_on_stdout() {
     for flag in ["--help", "-h"] {
         let output = gatelord(&[flag]);

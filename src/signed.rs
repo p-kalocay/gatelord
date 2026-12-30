@@ -118,15 +118,20 @@ pub fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
 /// Creates `dir` and its missing parents, all open to readers whatever the umask.
 /// Directories that are already there keep their mode.
 fn create_public_dir(dir: &Path) -> Result<(), String> {
-    let missing: Vec<&Path> = dir
+    // One by one: only what `create_dir` itself made may be chmodded. A look beforehand is
+    // fooled by `a/missing/../b`, where `b` exists but cannot be seen until `missing` does.
+    let parents_first: Vec<&Path> = dir
         .ancestors()
-        // `file_name` is none for `a/..`, which would be an existing directory once `a` is made.
-        .filter(|path| path.file_name().is_some() && !path.exists())
+        .filter(|path| !path.as_os_str().is_empty())
         .collect();
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    missing
-        .into_iter()
-        .try_for_each(|path| set_mode(path, 0o755))
+    for path in parents_first.into_iter().rev() {
+        match fs::create_dir(path) {
+            Ok(()) => set_mode(path, 0o755)?,
+            Err(_) if path.is_dir() => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Ok(())
 }
 
 /// Creates `base` if needed and keeps other gatelord writers out until the file is dropped.
