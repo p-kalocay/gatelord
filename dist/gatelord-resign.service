@@ -10,4 +10,6 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
 ReadWritePaths=/var/lib/gatelord/public

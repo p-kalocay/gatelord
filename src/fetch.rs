@@ -82,6 +82,16 @@ pub enum Outcome {
     Unreachable(String),
 }
 
+impl Outcome {
+    /// For a caller that needs proof that the download works.
+    pub fn require(self) -> Result<Outcome, String> {
+        match self {
+            Outcome::Unreachable(why) => Err(format!("cannot download the list: {why}")),
+            done => Ok(done),
+        }
+    }
+}
+
 /// Replaces the copy in `state` only with a signed, well formed, current list that is not older.
 pub fn fetch(config: &Config, signers: &Path, state: &Path) -> Result<Outcome, String> {
     let _lock = signed::lock(state)?;
@@ -206,6 +216,12 @@ mod tests {
         assert!(offer("key", &text(4, now)).is_err());
         assert_eq!(offer("key", &text(5, now)), Ok(Outcome::Updated(5)));
         assert_eq!(offer("key", &text(6, now)), Ok(Outcome::Updated(6)));
+    }
+
+    #[test]
+    fn unreachable_is_an_error_when_required() {
+        assert!(Outcome::Unreachable("x".into()).require().is_err());
+        assert_eq!(Outcome::Unchanged.require(), Ok(Outcome::Unchanged));
     }
 
     #[test]
