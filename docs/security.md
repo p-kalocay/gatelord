@@ -2,7 +2,7 @@
 
 What gatelord protects, what happens when something breaks, and how to get back in.
 
-**Status: unit tested, not yet tested with real logins.** Treat the behaviour below as designed, not as proven on a live server.
+**Status: unit tested and tested with real logins in throwaway containers** (`tests/container/`). Not yet run on a server in daily use.
 
 ## Trust
 
@@ -32,7 +32,7 @@ A server accepts a list only if the signature is right, its number is not lower 
 
 - **Keys in `authorized_keys` keep working**, also for a person you removed from the list. Check those files on each server.
 - **Removal does not close an open session.** It applies to new logins.
-- Removal reaches a server at its next download, about every 30 seconds, only if the server can reach the publisher. The time was not measured with real logins.
+- Removal reaches a server at its next download, about every 30 seconds, only if the server can reach the publisher. The container test expects under 60 seconds.
 - **Nothing alerts you.** An unreachable publisher is not a failure of `gatelord-fetch.service`: it logs `server unreachable` and succeeds. Watch that line in the journal, and watch `gatelord-resign.service` on the publisher.
 - Every server gets the whole list: all names, public keys and rules. Any local user on a server can read the copy. Anyone who can reach the web server can download it; limit that with nginx `allow`.
 - `Match` blocks are checked only by `install`. One added later is not seen and can get past the list.
