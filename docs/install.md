@@ -22,7 +22,7 @@ Needs: OpenSSH (`ssh-keygen`), a web server (nginx here), a TLS certificate for 
 install -m 755 target/release/gatelord /usr/local/bin/gatelord
 ```
 
-2. Make the folder and the signing key. The passphrase must be empty (`-N ''`), or the hourly re-sign fails.
+2. Make the folder and the signing key. The passphrase must be empty (`-N ''`), or the hourly re-sign fails. That leaves the file permissions as the key's only protection ([security.md](security.md#limits)): keep it owned by root, mode 600.
 
 ```bash
 mkdir -p /etc/gatelord
@@ -53,7 +53,7 @@ systemctl enable --now gatelord-resign.timer
 systemctl start gatelord-resign.service      # must succeed
 ```
 
-Back up `/etc/gatelord/`. Whoever has `list_key` decides who gets into your servers.
+Back up `/etc/gatelord/`, and encrypt the backup. Whoever has `list_key` decides who gets into your servers.
 
 ## Server
 

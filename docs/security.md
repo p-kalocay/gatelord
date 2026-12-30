@@ -30,6 +30,7 @@ A server accepts a list only if the signature is right, its number is not lower 
 
 ## Limits
 
+- **The signing key has no passphrase**, because the hourly re-sign runs unattended. Only file permissions protect it: whoever can read the file, a backup or a disk image with it can sign lists. `ssh-keygen` makes it readable by its owner alone and refuses to sign when the owner runs it on a key that group or others can read; gatelord checks nothing more.
 - **Keys in `authorized_keys` keep working**, also for a person you removed from the list. Check those files on each server.
 - **Removal does not close an open session.** It applies to new logins.
 - Removal reaches a server at its next download, about every 30 seconds, only if the server can reach the publisher. The container test expects under 60 seconds.
