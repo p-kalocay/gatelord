@@ -61,7 +61,6 @@ impl Config {
     }
 
     /// Literal strings: `check` refuses the characters that would end one.
-    #[allow(dead_code)] // used by install
     pub fn to_toml(&self) -> Result<String, String> {
         let mut text = format!("server = '{}'\nurl = '{}'\n", self.server, self.url);
         if let Some(ca) = &self.ca {
@@ -143,16 +142,18 @@ fn download(config: &Config, name: &str, to: &Path, max: usize) -> Result<Option
     if let Some(ca) = &config.ca {
         curl.arg("--cacert").arg(ca).args(["--capath", "/dev/null"]);
     }
+    // curl writes to a pipe and we write the file: an AppArmor profile for curl (Arch has
+    // one) does not let it write here.
     let output = curl
-        .arg("--output")
-        .arg(to)
         .arg(format!("{}/{name}", config.url.trim_end_matches('/')))
         .output()
         .map_err(|e| format!("{CURL}: {e}"))?;
-    if output.status.success() {
+    let too_large = || Err(format!("{name} is larger than {max} bytes"));
+    if output.status.code() == Some(CURL_TOO_LARGE) || output.stdout.len() > max {
+        too_large()
+    } else if output.status.success() {
+        fs::write(to, output.stdout).map_err(|e| format!("{}: {e}", to.display()))?;
         Ok(None)
-    } else if output.status.code() == Some(CURL_TOO_LARGE) {
-        Err(format!("{name} is larger than {max} bytes"))
     } else {
         Ok(Some(
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),

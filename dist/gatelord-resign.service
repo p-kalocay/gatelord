@@ -1,0 +1,13 @@
+# Publisher only. Signs the last published list again, so that servers see it is current.
+# Edits to the list file do not go live until you run `gatelord publish`.
+[Unit]
+Description=gatelord: sign the published list again
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gatelord publish --resign
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/gatelord/public
