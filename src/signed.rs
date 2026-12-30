@@ -115,13 +115,22 @@ pub fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Creates `dir` and its missing parents, all open to readers whatever the umask.
+/// Directories that are already there keep their mode.
+fn create_public_dir(dir: &Path) -> Result<(), String> {
+    let missing: Vec<&Path> = dir
+        .ancestors()
+        // `file_name` is none for `a/..`, which would be an existing directory once `a` is made.
+        .filter(|path| path.file_name().is_some() && !path.exists())
+        .collect();
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    missing.into_iter().try_for_each(|path| set_mode(path, 0o755))
+}
+
 /// Creates `base` if needed and keeps other gatelord writers out until the file is dropped.
 pub fn lock(base: &Path) -> Result<File, String> {
     let error = |e: std::io::Error| format!("{}: {e}", base.display());
-    if !base.exists() {
-        fs::create_dir_all(base).map_err(error)?;
-        set_mode(base, 0o755)?;
-    }
+    create_public_dir(base)?;
     let path = base.join("lock");
     let file = File::create(&path).map_err(error)?;
     // Whoever can open a lock file can hold the lock and stop all updates.

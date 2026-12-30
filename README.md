@@ -20,7 +20,6 @@ cargo build --release      # makes target/release/gatelord
 
 ```bash
 install -m 755 target/release/gatelord /usr/local/bin/gatelord
-umask 022
 mkdir -p /etc/gatelord
 ssh-keygen -t ed25519 -N '' -f /etc/gatelord/list_key
 ```

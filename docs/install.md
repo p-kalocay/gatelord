@@ -25,7 +25,6 @@ install -m 755 target/release/gatelord /usr/local/bin/gatelord
 2. Make the folder and the signing key. The passphrase must be empty (`-N ''`), or the hourly re-sign fails.
 
 ```bash
-umask 022                  # nginx must be able to read the published list
 mkdir -p /etc/gatelord
 ssh-keygen -t ed25519 -N '' -f /etc/gatelord/list_key
 ```
@@ -151,7 +150,7 @@ Run `install` again, from the new program, with **all** the options. Leaving out
 | `server unreachable, keeping the last copy` | the URL, network, certificate |
 | `download rejected, keeping the last copy` | bad signature, older number or bad clock. Once, right after a publish, it can be a switch between the two downloads |
 | `download rejected, ... cannot get list` or `list.sig` | the web server answers with an error. 404: the URL, or the file is missing on the publisher (run `gatelord publish`). 403: nginx `allow`, or file permissions |
-| nginx answers 403 | the `allow` lines, or folder permissions under `/var/lib/gatelord` (publish with `umask 022`) |
+| nginx answers 403 | the `allow` lines, or folder permissions under `/var/lib/gatelord`. `publish` opens the folders it creates to readers, whatever the `umask`; folders that already existed keep their mode (`chmod 755`) |
 | `run it as: systemctl start gatelord-fetch.service` | do that; `fetch` must run as `gatelord-fetch` |
 
 ## Remove

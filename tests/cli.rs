@@ -1,6 +1,7 @@
 //! The program as it is run.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -42,4 +43,37 @@ fn check_rejects_the_server_names_publish_cannot_take() {
         assert!(!output.status.success(), "{name}");
         assert!(error.contains("reserved"), "{name}: {error}");
     }
+}
+
+#[test]
+fn publish_under_a_strict_umask_is_still_readable_by_the_web_server() {
+    let dir = TempDir::new("umask");
+    let (key, list) = (dir.path("key"), dir.path("list.toml"));
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f", &key])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    fs::write(&list, "[web1.deploy]\nallow = []\n").unwrap();
+    // A directory that was there before and is private stays private.
+    let private = dir.path("private");
+    DirBuilder::new().mode(0o700).create(&private).unwrap();
+    let out = format!("{private}/new/public");
+
+    let published = Command::new("sh")
+        .args(["-c", "umask 077; exec \"$0\" \"$@\"", BIN, "publish"])
+        .args(["--list", &list, "--key", &key, "--out", &out])
+        .status()
+        .unwrap();
+    assert!(published.success());
+
+    let mode = |path: &str| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&private), 0o700);
+    assert_eq!(mode(&format!("{private}/new")), 0o755);
+    assert_eq!(mode(&out), 0o755);
+    assert_eq!(mode(&format!("{out}/current")), 0o755);
+    assert_eq!(mode(&format!("{out}/current/list")), 0o644);
+    assert_eq!(mode(&format!("{out}/current/list.sig")), 0o644);
+    assert_eq!(mode(&format!("{out}/lock")), 0o600);
+    assert_eq!(mode(&key), 0o600);
 }
