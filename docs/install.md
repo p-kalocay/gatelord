@@ -148,8 +148,9 @@ Run `install` again, from the new program, with **all** the options. Leaving out
 | `list has expired` | the publisher's `gatelord-resign.timer`, and the server's way to the publisher |
 | `list is signed in the future` | the clocks |
 | changes do not arrive | did you run `gatelord publish`? Then `journalctl -u gatelord-fetch.service` |
-| `server unreachable, keeping the last copy` | the URL, network, certificate, nginx `allow` |
+| `server unreachable, keeping the last copy` | the URL, network, certificate |
 | `download rejected, keeping the last copy` | bad signature, older number or bad clock. Once, right after a publish, it can be a switch between the two downloads |
+| `download rejected, ... cannot get list` or `list.sig` | the web server answers with an error. 404: the URL, or the file is missing on the publisher (run `gatelord publish`). 403: nginx `allow`, or file permissions |
 | nginx answers 403 | the `allow` lines, or folder permissions under `/var/lib/gatelord` (publish with `umask 022`) |
 | `run it as: systemctl start gatelord-fetch.service` | do that; `fetch` must run as `gatelord-fetch` |
 
