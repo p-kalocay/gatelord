@@ -70,3 +70,8 @@ Common messages:
 | `not a public key line` | wrong type, options in front, or a broken key |
 | `OpenSSH cannot read this key` | the line looks right but the key is damaged |
 | `unknown field` | a field other than `keys` or `allow` |
+| `` <server>.<account>: `allow` is missing `` | a `[<server>.<account>]` section without `allow`; write `allow = []` for nobody |
+| `bad name "<name>": use letters, digits, '.', '_', '-' (not first '.' or '-'), at most 64` | a person, server or account name that breaks the name rule |
+| `no [<server>.<account>] section in the list` | the file is empty, cut off or holds only `[people]` |
+| `` "serial" is reserved: `publish` writes `serial` and `issued` itself `` | `serial` or `issued` in your file, as a field or as a server name |
+| `the file starts with a byte order mark, save it as UTF-8 without one` | an editor saved it as "UTF-8 with BOM" |
