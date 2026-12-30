@@ -73,6 +73,10 @@ impl List {
 
 /// The file you edit: no `serial`, no `issued`.
 pub fn parse(text: &str) -> Result<List, String> {
+    // Valid at the start of this file, but not below the lines `publish` writes on top.
+    if text.starts_with('\u{feff}') {
+        return Err("the file starts with a byte order mark, save it as UTF-8 without one".into());
+    }
     from_table(table(text)?)
 }
 

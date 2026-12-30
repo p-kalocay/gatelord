@@ -123,12 +123,14 @@ fn check_rejects_what_only_the_published_form_shows() {
     let rule = "[web1.deploy]\nallow = []\n";
     let byte_order_mark = format!("\u{feff}{rule}");
     let no_room_for_the_header = format!("{rule}{}", "#".repeat(1024 * 1024 - rule.len()));
-    for text in [byte_order_mark, no_room_for_the_header] {
+    for (text, reason) in [
+        (byte_order_mark, "byte order mark"),
+        (no_room_for_the_header, "larger than 1048576 bytes"),
+    ] {
         fs::write(&list, &text).unwrap();
-        assert!(
-            !gatelord(&["check", &list]).status.success(),
-            "{}",
-            text.len()
-        );
+        let output = gatelord(&["check", &list]);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{reason}");
+        assert!(error.contains(reason), "{reason}: {error}");
     }
 }

@@ -7,7 +7,7 @@ use crate::list::{self, MAX_LIST_BYTES};
 use crate::signed;
 
 /// The published form of an edited list. Parsing it can fail where the edited file parses
-/// (size, a byte order mark), so `check` parses it too.
+/// (size), so `check` parses it too.
 pub fn signed_text(serial: u64, issued: u64, source: &str) -> String {
     format!("serial = {serial}\nissued = {issued}\n{source}")
 }
