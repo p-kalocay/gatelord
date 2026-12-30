@@ -21,7 +21,7 @@ const USAGE: &str = "usage:
   gatelord keys <account>
   gatelord install --server <name> --url https://... --signer <list_key.pub>
                    [--ca <file>] [--user-ca <file>] [--replace-user-ca]
-                   [--allow-no-root] [--allow-match] [--dry-run]
+                   [--replace-ssh-commands] [--allow-no-root] [--allow-match] [--dry-run]
   gatelord uninstall [--allow-no-root] [--dry-run]";
 
 const PUBLISH_LIST: &str = "/etc/gatelord/list.toml";
@@ -120,6 +120,7 @@ fn install(args: &[&str]) -> Result<(), String> {
     let (mut server, mut url, mut signer, mut ca, mut user_ca) = (None, None, None, None, None);
     let (mut allow_no_root, mut dry_run) = (false, false);
     let (mut allow_match, mut replace_user_ca) = (false, false);
+    let mut replace_ssh_commands = false;
     let mut args = args.iter();
     while let Some(&option) = args.next() {
         let target = match option {
@@ -133,6 +134,10 @@ fn install(args: &[&str]) -> Result<(), String> {
             }
             "--replace-user-ca" => {
                 replace_user_ca = true;
+                continue;
+            }
+            "--replace-ssh-commands" => {
+                replace_ssh_commands = true;
                 continue;
             }
             "--dry-run" => {
@@ -157,6 +162,7 @@ fn install(args: &[&str]) -> Result<(), String> {
         allow_no_root,
         allow_match,
         replace_user_ca,
+        replace_ssh_commands,
     };
     install::require_root()?;
     let list = install::download_once(&options)?;

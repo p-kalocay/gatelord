@@ -113,7 +113,7 @@ In `sshd`, gatelord sets:
 
 | Setting | Effect |
 |---|---|
-| `AuthorizedKeysCommand`, `AuthorizedPrincipalsCommand` (and their users) | `sshd` asks gatelord. **A command you had set here is replaced without a warning** |
+| `AuthorizedKeysCommand`, `AuthorizedPrincipalsCommand` (and their users) | `sshd` asks gatelord. Install stops if another command is set here |
 | `AuthorizedPrincipalsFile none` | principals files are no longer read |
 | `PasswordAuthentication no`, `KbdInteractiveAuthentication no` | password and keyboard-interactive login are off |
 | `TrustedUserCAKeys` | only with `--user-ca` |
@@ -131,6 +131,7 @@ It leaves or restores the previous state. If it prints `RESTORE INCOMPLETE`, che
 | the list gives root no access, or `PermitRootLogin`, `PubkeyAuthentication`, `AllowUsers`, `AllowGroups`, `DenyUsers` or `DenyGroups` would keep you out of `root` | fix it, or `--allow-no-root` |
 | a `Match` block in `sshd_config` or an included file sets something that decides who gets in, or gatelord cannot follow an `Include` | remove it, or `--allow-match` |
 | `--user-ca` would replace other keys in `TrustedUserCAKeys` | `--replace-user-ca` |
+| `AuthorizedKeysCommand` or `AuthorizedPrincipalsCommand` is already set (LDAP or SSSD tools, or a systemd `userdbctl` drop-in, do this) | `--replace-ssh-commands`. Logins that depend on that command end; `uninstall` brings it back |
 | `curl` is missing or older than 8.4 | install a newer `curl` |
 | the list cannot be downloaded or verified, also as the `gatelord-fetch` user | fix the URL, certificate, key or network. An AppArmor profile that keeps `curl` from reading the `--ca` file does this too |
 | `sshd -t` already fails, or another setting comes before gatelord's | fix `sshd_config` |

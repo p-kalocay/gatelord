@@ -101,6 +101,7 @@ pub struct Options {
     /// Install although Match blocks override what gatelord sets.
     pub allow_match: bool,
     pub replace_user_ca: bool,
+    pub replace_ssh_commands: bool,
 }
 
 pub fn owner(path: &str) -> Result<u32, String> {
@@ -515,6 +516,25 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
              Pass --replace-user-ca if that is what you want"
         ));
     }
+    // Our drop-in comes first, so a command set elsewhere would silently stop being asked.
+    let other_commands: Vec<String> = sshd_settings(false)
+        .into_iter()
+        .filter(|(name, _)| name.ends_with("Command"))
+        .filter_map(|(name, ours)| {
+            let value = sshd::value(&settings, name)?;
+            (value != "none" && value != ours).then(|| format!("{name} {value}"))
+        })
+        .collect();
+    if !other_commands.is_empty() {
+        let found = other_commands.join("\n");
+        if !options.replace_ssh_commands {
+            return Err(format!(
+                "sshd already has commands that gatelord would replace, ending the logins they \
+                 allow:\n{found}\nPass --replace-ssh-commands if that is what you want"
+            ));
+        }
+        println!("note: these sshd settings are replaced:\n{found}");
+    }
     if !options.allow_no_root {
         let trusts_user_ca = user_ca.is_some() || other_ca.is_some();
         if !root_access(list, &options.server, trusts_user_ca) {
@@ -819,6 +839,7 @@ mod tests {
             allow_no_root: false,
             allow_match: false,
             replace_user_ca: false,
+            replace_ssh_commands: false,
         }
     }
 
@@ -1065,6 +1086,30 @@ mod tests {
             let same = fs::read_to_string(keys.path("userca.pub")).unwrap();
             put(fake, "etc/ssh/old_ca.pub", &same);
             *fake.settings.borrow_mut() = "trustedusercakeys /etc/ssh/old_ca.pub\n".into();
+            install(host, &options, list, false).unwrap();
+        });
+    }
+
+    #[test]
+    fn other_ssh_commands_are_not_replaced_unasked() {
+        for name in ["AuthorizedKeysCommand", "authorizedprincipalscommand"] {
+            on_fake(|fake, host, mut options, list, _| {
+                *fake.settings.borrow_mut() = format!("{name} /usr/bin/other %u\n");
+                for dry_run in [true, false] {
+                    let error = install(host, &options, list, dry_run).unwrap_err();
+                    assert!(error.contains("/usr/bin/other %u"), "{error}");
+                    assert!(error.contains("--replace-ssh-commands"), "{error}");
+                    assert_eq!(fake.files(), []);
+                }
+                options.replace_ssh_commands = true;
+                install(host, &options, list, false).unwrap();
+                // Over our own settings, which sshd reads first, no flag is needed.
+                options.replace_ssh_commands = false;
+                install(host, &options, list, false).unwrap();
+            });
+        }
+        on_fake(|fake, host, options, list, _| {
+            *fake.settings.borrow_mut() = "authorizedkeyscommand none\n".into();
             install(host, &options, list, false).unwrap();
         });
     }
