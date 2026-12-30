@@ -4,7 +4,7 @@ SSH authentication for your own servers. It decides who may log in to which serv
 
 You keep one allow list on one machine (the publisher). The publisher signs it and serves it over HTTPS. Each server downloads it every 30 seconds, checks the signature, and asks its local copy at every login. You still log in with plain `ssh`.
 
-**Status: first version. Unit tested. Not yet tested with real logins.** Do not put it on a server you cannot reach another way.
+**Status: first version. Unit tested and tested with real logins in throwaway containers (`tests/container/`).** Do not put it on a server you cannot reach another way.
 
 ## Quick start
 
