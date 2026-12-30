@@ -109,4 +109,23 @@ mod tests {
         assert!(publish(&file, &dir.path("no-key"), &out, false).is_err());
         assert_eq!(read().1.serial, second);
     }
+
+    #[test]
+    fn a_failed_cleanup_keeps_the_new_version_live() {
+        let dir = TempDir::new();
+        let public = keypair(&dir, "key");
+        let signers = signers(&dir, &public);
+        let (file, key, out) = (dir.path("list.toml"), dir.path("key"), dir.path("public"));
+        fs::write(&file, LIST).unwrap();
+        publish(&file, &key, &out, false).unwrap();
+        // Looks like an old version, but `remove_dir_all` cannot remove a plain file.
+        fs::write(out.join("v.stray"), "").unwrap();
+
+        // Twice: the second has an older version to keep as well.
+        for _ in 0..2 {
+            let serial = publish(&file, &key, &out, false).unwrap();
+            let (_, live) = signed::read_verified(&out.join("current"), &signers).unwrap();
+            assert_eq!(live.serial, serial);
+        }
+    }
 }

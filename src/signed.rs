@@ -2,6 +2,7 @@
 //!
 //! A directory holds `current -> v.<id>/{list, list.sig}`, so list and signature change together.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -157,6 +158,7 @@ pub fn new_version_dir(base: &Path) -> Result<PathBuf, String> {
 }
 
 /// Points `current` at `dir` in one step, and removes versions older than the one before.
+/// An error means `current` still points where it did; later problems are only warnings.
 pub fn switch_to(base: &Path, dir: &Path) -> Result<(), String> {
     let error = |e: std::io::Error| format!("{}: {e}", base.display());
     for file in [dir.join("list"), dir.join("list.sig")] {
@@ -174,17 +176,30 @@ pub fn switch_to(base: &Path, dir: &Path) -> Result<(), String> {
     let _ = fs::remove_file(&next); // left over from an interrupted run, if any
     symlink(name, &next).map_err(error)?;
     fs::rename(&next, &current).map_err(error)?;
-    File::open(base).and_then(|f| f.sync_all()).map_err(error)?;
 
+    // `dir` is live now. An error from here on would make the caller delete it.
+    let kept = previous.as_ref().map(|p| p.as_os_str());
+    if let Err(e) = tidy(base, name, kept) {
+        eprintln!("gatelord: warning: {}: {e}", base.display());
+    }
+    Ok(())
+}
+
+/// Syncs the switch and removes versions other than `live` and `previous`.
+fn tidy(base: &Path, live: &OsStr, previous: Option<&OsStr>) -> std::io::Result<()> {
+    File::open(base)?.sync_all()?;
     // The previous version stays for readers that opened it just before the switch.
-    for entry in fs::read_dir(base).map_err(error)? {
-        let entry = entry.map_err(error)?;
+    for entry in fs::read_dir(base)? {
+        let entry = entry?;
         let old = entry.file_name();
         if old.to_string_lossy().starts_with("v.")
-            && old != name
-            && Some(old.as_os_str()) != previous.as_ref().map(|p| p.as_os_str())
+            && old != live
+            && Some(old.as_os_str()) != previous
         {
-            fs::remove_dir_all(entry.path()).map_err(error)?;
+            // One that cannot be removed must not keep the others.
+            if let Err(e) = fs::remove_dir_all(entry.path()) {
+                eprintln!("gatelord: warning: {}: {e}", entry.path().display());
+            }
         }
     }
     Ok(())
