@@ -65,4 +65,6 @@ Do not put it in the allow list. It is not removed by anything gatelord does.
 1. On the publisher, make a new key and run `gatelord publish`.
 2. Run `gatelord install` again on every server with the new `--signer` ([install.md](install.md#change-settings-or-update-the-program)).
 
+**Finish step 2 within 7 days.** A server not yet updated rejects lists signed with the new key and keeps its old copy. That copy expires 7 days after the old key last signed it (at the latest, 7 days after step 1), and list logins stop there.
+
 Until step 2 is done, a server still accepts lists signed with the old key.
