@@ -267,7 +267,16 @@ impl Host<'_> {
     /// Restart, not reload: a reload kills sshd where `ssh.socket` is on too (Debian 13 template).
     fn restart_sshd(&self) -> Result<(), String> {
         let unit = self.ssh_unit();
-        self.sshd("-t")?;
+        // A stopped unit takes /run/sshd with it, and `sshd -t` then fails on a good config.
+        // With nothing running there is nothing to protect, so the restart still tries.
+        if let Err(error) = self.sshd("-t")
+            && self.run("systemctl", &["is-active", unit]).is_ok()
+        {
+            return Err(error);
+        }
+        // Restarts in quick succession hit systemd's start limit, which leaves sshd stopped.
+        // Ignored: it fails on a unit with nothing to reset, and the restart reports real trouble.
+        let _ = self.run("systemctl", &["reset-failed", unit]);
         self.run("systemctl", &["restart", unit])?;
         self.run("systemctl", &["is-active", unit])?;
         Ok(())
@@ -671,15 +680,20 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
     }
     result.map_err(|error: String| {
         let failed = before.restore(host, restarted);
-        if failed.is_empty() {
-            format!("{error}\nthe previous state was restored")
-        } else {
-            format!(
-                "{error}\nRESTORE INCOMPLETE, check by hand before logging out:\n{}",
-                failed.join("\n")
-            )
-        }
+        report(&error, &failed, "the previous state was restored")
     })
+}
+
+/// The error that stopped us, and whether putting things back worked.
+fn report(error: &str, failed: &[String], restored: &str) -> String {
+    if failed.is_empty() {
+        format!("{error}\n{restored}")
+    } else {
+        format!(
+            "{error}\nRESTORE INCOMPLETE, check by hand before logging out:\n{}",
+            failed.join("\n")
+        )
+    }
 }
 
 pub fn uninstall(host: &Host, dry_run: bool, allow_no_root: bool) -> Result<(), String> {
@@ -711,9 +725,12 @@ pub fn uninstall(host: &Host, dry_run: bool, allow_no_root: bool) -> Result<(), 
     if let Some((content, mode)) = host.read(DROP_IN)? {
         host.remove(DROP_IN)?;
         if let Err(error) = host.restart_sshd() {
-            host.write(DROP_IN, &content, mode)?;
-            host.restart_sshd()?;
-            return Err(format!("{error}\nnothing was removed"));
+            // The restart runs even if the write failed, or sshd could stay stopped.
+            let failed: Vec<String> = [host.write(DROP_IN, &content, mode), host.restart_sshd()]
+                .into_iter()
+                .filter_map(Result::err)
+                .collect();
+            return Err(report(&error, &failed, "nothing was removed"));
         }
     }
     if host.path(TIMER).exists() {
@@ -745,7 +762,7 @@ pub fn uninstall(host: &Host, dry_run: bool, allow_no_root: bool) -> Result<(), 
 mod tests {
     use super::*;
     use crate::signed::testing::{TempDir, keypair};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
 
     /// A fake machine: remembers the commands, keeps users, and shows the drop-in in `sshd -T`.
@@ -757,6 +774,14 @@ mod tests {
         fail: RefCell<Option<&'static str>>,
         /// sshd settings that exist besides our drop-in, as `sshd -T` prints them.
         settings: RefCell<String>,
+        /// sshd is stopped, and `/run/sshd` went with it.
+        down: Cell<bool>,
+        /// Restarts since the last `reset-failed`.
+        starts: Cell<u32>,
+        /// `sshd -t` fails while our drop-in is absent.
+        broken_without_drop_in: Cell<bool>,
+        /// A failed restart also leaves the drop-in impossible to write.
+        block_drop_in: Cell<bool>,
     }
 
     impl Fake {
@@ -767,6 +792,10 @@ mod tests {
                 users: RefCell::default(),
                 fail: RefCell::default(),
                 settings: RefCell::default(),
+                down: Cell::default(),
+                starts: Cell::default(),
+                broken_without_drop_in: Cell::default(),
+                block_drop_in: Cell::default(),
             }
         }
 
@@ -777,9 +806,40 @@ mod tests {
             // Fails once, so that the restore can run the same command again.
             if self.fail.borrow().is_some_and(|f| call.starts_with(f)) {
                 self.fail.take();
+                if call.starts_with("systemctl restart ssh") {
+                    self.down.set(true);
+                    if self.block_drop_in.get() {
+                        let new = self.dir.0.join(&DROP_IN[1..]).with_added_extension("new");
+                        fs::create_dir_all(new).unwrap();
+                    }
+                }
                 return Err(format!("{call}: made to fail"));
             }
             let user = args.last().unwrap().to_string();
+            let unit_is = |verb| program == "systemctl" && args == [verb, "ssh"];
+            if unit_is("reset-failed") {
+                self.starts.set(0);
+            }
+            // As on Debian 13: StartLimitBurst=5, and the unit stays stopped.
+            if unit_is("restart") {
+                self.starts.set(self.starts.get() + 1);
+                self.down.set(self.starts.get() > 5);
+                if self.down.get() {
+                    return Err("start of the service was attempted too often".into());
+                }
+            }
+            if unit_is("is-active") && self.down.get() {
+                return Err("inactive".into());
+            }
+            if program == "sshd" {
+                if self.down.get() {
+                    return Err("Missing privilege separation directory: /run/sshd".into());
+                }
+                let drop_in = self.dir.0.join(&DROP_IN[1..]);
+                if self.broken_without_drop_in.get() && !drop_in.exists() {
+                    return Err("bad configuration".into());
+                }
+            }
             match program {
                 "useradd" => drop(self.users.borrow_mut().insert(user)),
                 "userdel" => drop(self.users.borrow_mut().remove(&user)),
@@ -820,6 +880,10 @@ mod tests {
             walk(&self.dir.0, &mut out);
             out.sort();
             out
+        }
+
+        fn count(&self, call: &str) -> usize {
+            self.calls.borrow().iter().filter(|c| *c == call).count()
         }
 
         fn ran(&self, start: &str) -> bool {
@@ -1214,6 +1278,59 @@ mod tests {
             assert!(fake.ran(&format!(
                 "runuser -u {FETCH_USER} -- {BINARY} fetch --require"
             )));
+        });
+    }
+
+    #[test]
+    fn many_installs_in_a_row_stay_under_the_start_limit() {
+        on_fake(|fake, host, options, list, _| {
+            for _ in 0..7 {
+                install(host, &options, list, false).unwrap();
+            }
+            uninstall(host, false, true).unwrap();
+            assert!(!fake.down.get());
+        });
+    }
+
+    #[test]
+    fn a_rollback_starts_a_stopped_sshd() {
+        on_fake(|fake, host, options, list, _| {
+            *fake.fail.borrow_mut() = Some("systemctl restart ssh");
+            let error = install(host, &options, list, false).unwrap_err();
+            assert!(error.contains("previous state was restored"), "{error}");
+            assert!(!fake.down.get());
+        });
+    }
+
+    #[test]
+    fn uninstall_starts_a_stopped_sshd_again() {
+        for block_drop_in in [false, true] {
+            on_fake(|fake, host, options, list, _| {
+                install(host, &options, list, false).unwrap();
+                fake.block_drop_in.set(block_drop_in);
+                *fake.fail.borrow_mut() = Some("systemctl restart ssh");
+                let error = uninstall(host, false, true).unwrap_err();
+                assert!(!fake.down.get(), "{error}");
+                let expected = if block_drop_in {
+                    "RESTORE INCOMPLETE"
+                } else {
+                    "nothing was removed"
+                };
+                assert!(error.contains(expected), "{error}");
+                assert!(host.path(BINARY).exists());
+            });
+        }
+    }
+
+    #[test]
+    fn a_running_sshd_is_not_restarted_into_a_broken_config() {
+        on_fake(|fake, host, options, list, _| {
+            install(host, &options, list, false).unwrap();
+            let before = fake.count("systemctl restart ssh");
+            fake.broken_without_drop_in.set(true);
+            uninstall(host, false, true).unwrap_err();
+            // Only the restart with the drop-in back.
+            assert_eq!(fake.count("systemctl restart ssh"), before + 1);
         });
     }
 
