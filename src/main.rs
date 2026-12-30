@@ -22,7 +22,9 @@ const USAGE: &str = "usage:
   gatelord install --server <name> --url https://... --signer <list_key.pub>
                    [--ca <file>] [--user-ca <file>] [--replace-user-ca]
                    [--replace-ssh-commands] [--allow-no-root] [--allow-match] [--dry-run]
-  gatelord uninstall [--allow-no-root] [--dry-run]";
+  gatelord uninstall [--allow-no-root] [--dry-run]
+  gatelord --help | -h
+  gatelord --version | -V";
 
 const PUBLISH_LIST: &str = "/etc/gatelord/list.toml";
 const PUBLISH_KEY: &str = "/etc/gatelord/list_key";
@@ -31,6 +33,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.split_first() {
+        Some((&("--help" | "-h"), [])) => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        Some((&("--version" | "-V"), [])) => {
+            println!("gatelord {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some((&"check", [file])) => check(Path::new(file)),
         Some((&"publish", options)) => publish(options),
         Some((&"fetch", [])) => fetch(false),

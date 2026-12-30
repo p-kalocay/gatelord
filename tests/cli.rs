@@ -77,3 +77,20 @@ fn publish_under_a_strict_umask_is_still_readable_by_the_web_server() {
     assert_eq!(mode(&format!("{out}/lock")), 0o600);
     assert_eq!(mode(&key), 0o600);
 }
+
+#[test]
+fn help_and_version_succeed_on_stdout() {
+    for flag in ["--help", "-h"] {
+        let output = gatelord(&[flag]);
+        assert!(output.status.success(), "{flag}");
+        assert!(output.stdout.starts_with(b"usage:"), "{flag}");
+        assert!(output.stderr.is_empty(), "{flag}");
+    }
+    for flag in ["--version", "-V"] {
+        let output = gatelord(&[flag]);
+        assert!(output.status.success(), "{flag}");
+        let version = format!("gatelord {}\n", env!("CARGO_PKG_VERSION"));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), version, "{flag}");
+    }
+    assert!(!gatelord(&[]).status.success(), "no command is an error");
+}

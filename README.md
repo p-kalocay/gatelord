@@ -60,7 +60,7 @@ Keep your session open and test a login from a second terminal. Add `--ca <file>
 | `gatelord principals <account>` / `keys <account>` | server | print who may log in. `sshd` runs these |
 | `gatelord install` / `uninstall` | server | set up or remove. Both take `--dry-run` |
 
-Running `gatelord` without arguments prints all options. On a server the installed program is `/usr/local/lib/gatelord/gatelord`, which is not in `PATH`.
+`gatelord --help` prints all options, `gatelord --version` the version. On a server the installed program is `/usr/local/lib/gatelord/gatelord`, which is not in `PATH`.
 
 ## Docs
 
