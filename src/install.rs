@@ -264,6 +264,15 @@ impl Host<'_> {
         }
     }
 
+    /// `start` or `restart`, past systemd's start limit: several runs in a row would hit it and
+    /// leave the unit stopped. Not switched off in our unit files, because a restore can put back
+    /// older ones, and sshd's unit is not ours.
+    fn start_unit(&self, verb: &str, unit: &str) -> Result<(), String> {
+        // Ignored: it fails for a unit not loaded yet, and the start reports real trouble.
+        let _ = self.run("systemctl", &["reset-failed", unit]);
+        self.run("systemctl", &[verb, unit]).map(drop)
+    }
+
     /// Restart, not reload: a reload kills sshd where `ssh.socket` is on too (Debian 13 template).
     fn restart_sshd(&self) -> Result<(), String> {
         let unit = self.ssh_unit();
@@ -274,10 +283,7 @@ impl Host<'_> {
         {
             return Err(error);
         }
-        // Restarts in quick succession hit systemd's start limit, which leaves sshd stopped.
-        // Ignored: it fails on a unit with nothing to reset, and the restart reports real trouble.
-        let _ = self.run("systemctl", &["reset-failed", unit]);
-        self.run("systemctl", &["restart", unit])?;
+        self.start_unit("restart", unit)?;
         self.run("systemctl", &["is-active", unit])?;
         Ok(())
     }
@@ -468,7 +474,7 @@ impl Before {
             note(host.restart_sshd());
         }
         if self.had(TIMER) {
-            note(run("systemctl", &["start", "gatelord-fetch.timer"]));
+            note(host.start_unit("start", "gatelord-fetch.timer"));
         }
         if self.missing_dirs.contains(&COPY) {
             note(host.remove_tree(COPY));
@@ -651,7 +657,7 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
             "runuser",
             &["-u", FETCH_USER, "--", BINARY, "fetch", "--require"],
         )?;
-        host.run("systemctl", &["start", "gatelord-fetch.service"])?;
+        host.start_unit("start", "gatelord-fetch.service")?;
         host.run(
             "runuser",
             &["-u", LOOKUP_USER, "--", BINARY, "principals", "root"],
@@ -671,7 +677,7 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         restarted = true;
         host.restart_sshd()?;
         host.run("systemctl", &["enable", "gatelord-fetch.timer"])?;
-        host.run("systemctl", &["restart", "gatelord-fetch.timer"])?;
+        host.start_unit("restart", "gatelord-fetch.timer")?;
         Ok(())
     })();
 
@@ -763,7 +769,7 @@ mod tests {
     use super::*;
     use crate::signed::testing::{TempDir, keypair};
     use std::cell::{Cell, RefCell};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     /// A fake machine: remembers the commands, keeps users, and shows the drop-in in `sshd -T`.
     struct Fake {
@@ -776,8 +782,8 @@ mod tests {
         settings: RefCell<String>,
         /// sshd is stopped, and `/run/sshd` went with it.
         down: Cell<bool>,
-        /// Restarts since the last `reset-failed`.
-        starts: Cell<u32>,
+        /// Starts of each unit since its last `reset-failed`.
+        starts: RefCell<BTreeMap<String, u32>>,
         /// `sshd -t` fails while our drop-in is absent.
         broken_without_drop_in: Cell<bool>,
         /// A failed restart also leaves the drop-in impossible to write.
@@ -793,7 +799,7 @@ mod tests {
                 fail: RefCell::default(),
                 settings: RefCell::default(),
                 down: Cell::default(),
-                starts: Cell::default(),
+                starts: RefCell::default(),
                 broken_without_drop_in: Cell::default(),
                 block_drop_in: Cell::default(),
             }
@@ -817,15 +823,23 @@ mod tests {
             }
             let user = args.last().unwrap().to_string();
             let unit_is = |verb| program == "systemctl" && args == [verb, "ssh"];
-            if unit_is("reset-failed") {
-                self.starts.set(0);
-            }
-            // As on Debian 13: StartLimitBurst=5, and the unit stays stopped.
-            if unit_is("restart") {
-                self.starts.set(self.starts.get() + 1);
-                self.down.set(self.starts.get() > 5);
-                if self.down.get() {
-                    return Err("start of the service was attempted too often".into());
+            if let ("systemctl", [verb, unit]) = (program, args) {
+                let mut starts = self.starts.borrow_mut();
+                if *verb == "reset-failed" {
+                    // Fails for a unit systemd has not loaded.
+                    starts.remove(*unit).ok_or("unit not loaded")?;
+                }
+                // As on Debian 13: StartLimitBurst=5, and the unit stays stopped.
+                if ["start", "restart"].contains(verb) {
+                    let count = starts.entry(unit.to_string()).or_default();
+                    *count += 1;
+                    let hit = *count > 5;
+                    if *unit == "ssh" {
+                        self.down.set(hit);
+                    }
+                    if hit {
+                        return Err(format!("{unit}: start request repeated too quickly"));
+                    }
                 }
             }
             if unit_is("is-active") && self.down.get() {
@@ -1289,6 +1303,18 @@ mod tests {
             }
             uninstall(host, false, true).unwrap();
             assert!(!fake.down.get());
+        });
+    }
+
+    #[test]
+    fn many_rollbacks_in_a_row_leave_the_timer_running() {
+        on_fake(|fake, host, options, list, _| {
+            install(host, &options, list, false).unwrap();
+            for _ in 0..7 {
+                *fake.fail.borrow_mut() = Some("systemctl enable");
+                let error = install(host, &options, list, false).unwrap_err();
+                assert!(error.contains("previous state was restored"), "{error}");
+            }
         });
     }
 

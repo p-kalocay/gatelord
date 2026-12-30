@@ -169,7 +169,7 @@ runuser -u gatelord-fetch -- /usr/local/lib/gatelord/gatelord fetch --require
 | local copy of the list | `/var/lib/gatelord/copy/` |
 | system users | `gatelord-fetch` (downloads), `gatelord-lookup` (answers `sshd`) |
 
-It restarts (not reloads) the SSH service. Before each restart it runs `systemctl reset-failed`, so that several runs in a row do not reach systemd's start limit. If `sshd -t` fails while SSH is stopped, it still tries to start it.
+It restarts (not reloads) the SSH service. Before each start or restart, of SSH and of its own units, it runs `systemctl reset-failed`, so that several runs in a row do not reach systemd's start limit. If `sshd -t` fails while SSH is stopped, it still tries to start it.
 
 In `sshd`, gatelord sets:
 
