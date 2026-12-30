@@ -1,5 +1,4 @@
 //! The allow list: the file you edit, and the signed copy made from it.
-#![allow(dead_code)] // until publish and lookup use the list
 
 use std::collections::{BTreeMap, BTreeSet};
 

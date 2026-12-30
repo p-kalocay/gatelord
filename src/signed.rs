@@ -36,7 +36,6 @@ pub fn check_age(issued: u64, now: u64) -> Result<(), String> {
 }
 
 /// One line of the `allowed_signers` file for a list public key.
-#[allow(dead_code)] // used by install
 pub fn signer_line(public_key: &str) -> String {
     format!("{SIGNER} namespaces=\"{NAMESPACE}\" {public_key}\n")
 }
@@ -109,7 +108,10 @@ pub fn lock(base: &Path) -> Result<File, String> {
         fs::create_dir_all(base).map_err(error)?;
         set_mode(base, 0o755)?;
     }
-    let file = File::create(base.join("lock")).map_err(error)?;
+    let path = base.join("lock");
+    let file = File::create(&path).map_err(error)?;
+    // Whoever can open a lock file can hold the lock and stop all updates.
+    set_mode(&path, 0o600)?;
     file.lock().map_err(error)?;
     Ok(file)
 }
