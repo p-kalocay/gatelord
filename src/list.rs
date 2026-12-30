@@ -9,6 +9,8 @@ use crate::signed;
 pub const MAX_LIST_BYTES: usize = 1024 * 1024;
 
 const PEOPLE: &str = "people";
+/// The fields `publish` writes on top, so no server can be called like one.
+const HEADER: [&str; 2] = ["serial", "issued"];
 const KEY_TYPES: [&str; 7] = [
     "ssh-ed25519",
     "ssh-rsa",
@@ -71,6 +73,10 @@ impl List {
 
 /// The file you edit: no `serial`, no `issued`.
 pub fn parse(text: &str) -> Result<List, String> {
+    // Valid at the start of this file, but not below the lines `publish` writes on top.
+    if text.starts_with('\u{feff}') {
+        return Err("the file starts with a byte order mark, save it as UTF-8 without one".into());
+    }
     from_table(table(text)?)
 }
 
@@ -114,6 +120,11 @@ fn from_table(mut table: Table) -> Result<List, String> {
     }
     let mut rules = BTreeMap::new();
     for (server, accounts) in table {
+        if HEADER.contains(&server.as_str()) {
+            return Err(format!(
+                "{server:?} is reserved: `publish` writes `serial` and `issued` itself"
+            ));
+        }
         check_name(&server)?;
         for (account, rule) in into_table(accounts, &server)? {
             check_name(&account)?;

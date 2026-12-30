@@ -21,8 +21,9 @@ A server accepts a list only if the signature is right, its number is not lower 
 
 | Case | Result |
 |---|---|
-| publisher or network down | the last copy is used, for up to 7 days after it was signed. Then refused |
-| download broken, unsigned, older or expired | rejected, the last copy stays |
+| no complete download: publisher or network down, TLS certificate error (expired, wrong name, unknown CA), timeout, cut-off download | counts as unreachable: `gatelord-fetch.service` **succeeds**, the last copy is used for up to 7 days after it was signed. Then refused |
+| the web server answers with an HTTP error (missing, forbidden), or a file is too large | rejected, the last copy stays, `gatelord-fetch.service` fails |
+| the list arrives but is unsigned, older, expired or signed in the future, or the URL redirects | rejected, the last copy stays, `gatelord-fetch.service` fails |
 | local copy missing, unreadable or changed | refused |
 | list with a mistake | `publish` refuses, the old list stays online |
 | publisher signing fails for 7 days | refused on every server |
@@ -30,10 +31,12 @@ A server accepts a list only if the signature is right, its number is not lower 
 
 ## Limits
 
+- **The signing key has no passphrase**, because the hourly re-sign runs unattended. Only file permissions protect it: whoever can read the file, a backup or a disk image with it can sign lists. `ssh-keygen` makes it readable by its owner alone and refuses to sign when the owner runs it on a key that group or others can read; gatelord checks nothing more.
 - **Keys in `authorized_keys` keep working**, also for a person you removed from the list. Check those files on each server.
 - **Removal does not close an open session.** It applies to new logins.
 - Removal reaches a server at its next download, about every 30 seconds, only if the server can reach the publisher. The container test expects under 60 seconds.
-- **Nothing alerts you.** An unreachable publisher is not a failure of `gatelord-fetch.service`: it logs `server unreachable` and succeeds. Watch that line in the journal, and watch `gatelord-resign.service` on the publisher.
+- **Nothing alerts you.** An unreachable publisher is not a failure of `gatelord-fetch.service`: it logs `server unreachable` and succeeds. A rejected download makes the service fail. Watch both in the journal, and watch `gatelord-resign.service` on the publisher.
+- **Renew the publisher's TLS certificate in time** ([install.md](install.md#look-after-the-publisher)). Once it has expired, no server gets updates and no service fails.
 - Every server gets the whole list: all names, public keys and rules. Any local user on a server can read the copy. Anyone who can reach the web server can download it; limit that with nginx `allow`.
 - `Match` blocks are checked only by `install`. One added later is not seen and can get past the list.
 - `cert-authority` lines in `authorized_keys` are not controlled by the list.
@@ -55,7 +58,7 @@ Do not put it in the allow list. It is not removed by anything gatelord does.
 |---|---|
 | you can log in as root | `/usr/local/lib/gatelord/gatelord uninstall` ([install.md](install.md#remove)) |
 | gatelord refuses you | log in with the emergency key, then `uninstall` or fix the cause |
-| no SSH login works | use the machine's console: delete `/etc/ssh/sshd_config.d/00-gatelord.conf`, then `systemctl restart ssh` (or `sshd`) |
+| no SSH login works | use the machine's console: delete `/etc/ssh/sshd_config.d/00-gatelord.conf`, then `systemctl reset-failed ssh` and `systemctl restart ssh` (or `sshd`) |
 
 `uninstall` ends all access that exists only through the list. Password login and your other `sshd` settings apply again.
 
@@ -63,5 +66,7 @@ Do not put it in the allow list. It is not removed by anything gatelord does.
 
 1. On the publisher, make a new key and run `gatelord publish`.
 2. Run `gatelord install` again on every server with the new `--signer` ([install.md](install.md#change-settings-or-update-the-program)).
+
+**Finish step 2 within 7 days.** A server not yet updated rejects lists signed with the new key and keeps its old copy. That copy expires 7 days after the old key last signed it, and list logins stop there. With the hourly re-sign, that can be up to an hour less than 7 days after step 1.
 
 Until step 2 is done, a server still accepts lists signed with the old key.

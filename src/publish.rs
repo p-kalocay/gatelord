@@ -6,6 +6,12 @@ use std::path::Path;
 use crate::list::{self, MAX_LIST_BYTES};
 use crate::signed;
 
+/// The published form of an edited list. Parsing it can fail where the edited file parses
+/// (size), so `check` parses it too.
+pub fn signed_text(serial: u64, issued: u64, source: &str) -> String {
+    format!("serial = {serial}\nissued = {issued}\n{source}")
+}
+
 /// Publishes `list_file`, or with `resign` the last published content with a new time,
 /// so that edits not yet published never go live on their own. Returns the new serial.
 /// On any error the old output stays.
@@ -41,7 +47,7 @@ pub fn publish(list_file: &Path, key: &Path, out: &Path, resign: bool) -> Result
     let now = signed::now();
     // At least the clock, so a publisher that lost its output does not start below the servers.
     let serial = previous.map_or(now, |(last, _)| now.max(last + 1));
-    let text = format!("serial = {serial}\nissued = {now}\n{source}");
+    let text = signed_text(serial, now, &source);
     list::parse_signed(&text)?;
 
     let version = signed::new_version_dir(out)?;
@@ -102,5 +108,24 @@ mod tests {
 
         assert!(publish(&file, &dir.path("no-key"), &out, false).is_err());
         assert_eq!(read().1.serial, second);
+    }
+
+    #[test]
+    fn a_failed_cleanup_keeps_the_new_version_live() {
+        let dir = TempDir::new();
+        let public = keypair(&dir, "key");
+        let signers = signers(&dir, &public);
+        let (file, key, out) = (dir.path("list.toml"), dir.path("key"), dir.path("public"));
+        fs::write(&file, LIST).unwrap();
+        publish(&file, &key, &out, false).unwrap();
+        // Looks like an old version, but `remove_dir_all` cannot remove a plain file.
+        fs::write(out.join("v.stray"), "").unwrap();
+
+        // Twice: the second has an older version to keep as well.
+        for _ in 0..2 {
+            let serial = publish(&file, &key, &out, false).unwrap();
+            let (_, live) = signed::read_verified(&out.join("current"), &signers).unwrap();
+            assert_eq!(live.serial, serial);
+        }
     }
 }

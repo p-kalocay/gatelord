@@ -46,7 +46,7 @@ A certificate principal equal to the account name (for example `root`) is not en
 |---|---|
 | Names (person, server, account) | letters, digits, `.`, `_`, `-`; not starting with `.` or `-`; at most 64 characters |
 | Names with a dot | quote them: `["web1.lab".deploy]` |
-| Reserved server names | `people`, `serial`, `issued`. `check` does not catch `serial` and `issued`; `publish` fails on them with a TOML parse error |
+| Reserved server names | `people`, `serial`, `issued`. `check` and `publish` fail on them. A `[people.<account>]` section is read as a person, so the message is `people.<account>: unknown field "allow"` |
 | Key types | `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com` |
 | Key lines | `type base64 [comment]`. No `authorized_keys` options. The comment is dropped |
 | Size | at most 1 MiB |
@@ -70,3 +70,8 @@ Common messages:
 | `not a public key line` | wrong type, options in front, or a broken key |
 | `OpenSSH cannot read this key` | the line looks right but the key is damaged |
 | `unknown field` | a field other than `keys` or `allow` |
+| `` <server>.<account>: `allow` is missing `` | a `[<server>.<account>]` section without `allow`; write `allow = []` for nobody |
+| `bad name "<name>": use letters, digits, '.', '_', '-' (not first '.' or '-'), at most 64` | a person, server or account name that breaks the name rule |
+| `no [<server>.<account>] section in the list` | the file is empty, cut off or holds only `[people]` |
+| `` "serial" is reserved: `publish` writes `serial` and `issued` itself `` | `serial` or `issued` in your file, as a field or as a server name |
+| `the file starts with a byte order mark, save it as UTF-8 without one` | an editor saved it as "UTF-8 with BOM" |

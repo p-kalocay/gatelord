@@ -20,7 +20,6 @@ cargo build --release      # makes target/release/gatelord
 
 ```bash
 install -m 755 target/release/gatelord /usr/local/bin/gatelord
-umask 022
 mkdir -p /etc/gatelord
 ssh-keygen -t ed25519 -N '' -f /etc/gatelord/list_key
 ```
@@ -42,14 +41,16 @@ gatelord publish
 
 3. Serve the list over HTTPS and sign it again every hour: [docs/install.md](docs/install.md#publisher).
 
-4. On the server (as root), with the program and `list_key.pub` copied there, try first, then install.
+4. On the server, put an [emergency key](docs/security.md#emergency-key) in root's `authorized_keys` and test it.
+
+5. Copy the program and `list_key.pub` into one folder on the server. There, as root, try first, then install. If the HTTPS certificate comes from your own CA, copy its CA certificate too and add `--ca <file>` to both commands.
 
 ```bash
 ./gatelord install --server web1 --url https://gatelord.example.com --signer list_key.pub --dry-run
 ./gatelord install --server web1 --url https://gatelord.example.com --signer list_key.pub
 ```
 
-Keep your session open and test a login from a second terminal. Add `--ca <file>` if the HTTPS certificate comes from your own CA.
+Keep your session open and [test the logins](docs/install.md#steps) from a second terminal.
 
 ## Commands
 
@@ -61,7 +62,7 @@ Keep your session open and test a login from a second terminal. Add `--ca <file>
 | `gatelord principals <account>` / `keys <account>` | server | print who may log in. `sshd` runs these |
 | `gatelord install` / `uninstall` | server | set up or remove. Both take `--dry-run` |
 
-Running `gatelord` without arguments prints all options. On a server the installed program is `/usr/local/lib/gatelord/gatelord`, which is not in `PATH`.
+`gatelord --help` prints all options, `gatelord --version` the version. On a server the installed program is `/usr/local/lib/gatelord/gatelord`, which is not in `PATH`.
 
 ## Docs
 

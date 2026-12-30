@@ -21,8 +21,10 @@ const USAGE: &str = "usage:
   gatelord keys <account>
   gatelord install --server <name> --url https://... --signer <list_key.pub>
                    [--ca <file>] [--user-ca <file>] [--replace-user-ca]
-                   [--allow-no-root] [--allow-match] [--dry-run]
-  gatelord uninstall [--allow-no-root] [--dry-run]";
+                   [--replace-ssh-commands] [--allow-no-root] [--allow-match] [--dry-run]
+  gatelord uninstall [--allow-no-root] [--dry-run]
+  gatelord --help | -h
+  gatelord --version | -V";
 
 const PUBLISH_LIST: &str = "/etc/gatelord/list.toml";
 const PUBLISH_KEY: &str = "/etc/gatelord/list_key";
@@ -31,6 +33,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.split_first() {
+        Some((&("--help" | "-h"), [])) => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        Some((&("--version" | "-V"), [])) => {
+            println!("gatelord {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some((&"check", [file])) => check(Path::new(file)),
         Some((&"publish", options)) => publish(options),
         Some((&"fetch", [])) => fetch(false),
@@ -54,6 +64,10 @@ fn check(file: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     list::parse(&text)
         .and_then(|list| list.check_keys())
+        .and_then(|()| {
+            let now = signed::now();
+            list::parse_signed(&publish::signed_text(now, now, &text)).map(drop)
+        })
         .map_err(|e| format!("{}: {e}", file.display()))?;
     println!("{}: ok", file.display());
     Ok(())
@@ -120,6 +134,7 @@ fn install(args: &[&str]) -> Result<(), String> {
     let (mut server, mut url, mut signer, mut ca, mut user_ca) = (None, None, None, None, None);
     let (mut allow_no_root, mut dry_run) = (false, false);
     let (mut allow_match, mut replace_user_ca) = (false, false);
+    let mut replace_ssh_commands = false;
     let mut args = args.iter();
     while let Some(&option) = args.next() {
         let target = match option {
@@ -133,6 +148,10 @@ fn install(args: &[&str]) -> Result<(), String> {
             }
             "--replace-user-ca" => {
                 replace_user_ca = true;
+                continue;
+            }
+            "--replace-ssh-commands" => {
+                replace_ssh_commands = true;
                 continue;
             }
             "--dry-run" => {
@@ -157,6 +176,7 @@ fn install(args: &[&str]) -> Result<(), String> {
         allow_no_root,
         allow_match,
         replace_user_ca,
+        replace_ssh_commands,
     };
     install::require_root()?;
     let list = install::download_once(&options)?;

@@ -10,6 +10,8 @@ use crate::list::{self, MAX_LIST_BYTES};
 use crate::signed::{self, MAX_SIG_BYTES};
 
 const CURL: &str = "/usr/bin/curl";
+/// curl's exit code, with `--fail`, when the server answers with an HTTP error.
+const CURL_HTTP_ERROR: i32 = 22;
 /// curl's exit code for `--max-filesize`.
 const CURL_TOO_LARGE: i32 = 63;
 
@@ -141,7 +143,8 @@ fn accept(signers: &Path, state: &Path, new: &Path) -> Result<Outcome, String> {
     Ok(Outcome::Updated(list.serial))
 }
 
-/// `Ok(Some(why))` when the server could not be reached.
+/// `Ok(Some(why))` when the server could not be reached. A server that answers with an error
+/// is not unreachable: something is wrong there that someone has to fix.
 fn download(config: &Config, name: &str, to: &Path, max: usize) -> Result<Option<String>, String> {
     let mut curl = Command::new(CURL);
     // -q first: no curlrc. No -L: redirects are not followed.
@@ -165,9 +168,12 @@ fn download(config: &Config, name: &str, to: &Path, max: usize) -> Result<Option
         fs::write(to, output.stdout).map_err(|e| format!("{}: {e}", to.display()))?;
         Ok(None)
     } else {
-        Ok(Some(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ))
+        let why = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if output.status.code() == Some(CURL_HTTP_ERROR) {
+            Err(format!("cannot get {name}: {why}"))
+        } else {
+            Ok(Some(why))
+        }
     }
 }
 
@@ -262,7 +268,8 @@ mod tests {
         assert!(status.success(), "openssl {args}");
     }
 
-    fn serve(dir: &TempDir) -> Https {
+    /// `mode`: `-WWW` serves the files, `-HTTP` sends them as whole responses, status line first.
+    fn serve(dir: &TempDir, mode: &str) -> Https {
         let ec = "-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1";
         openssl(
             dir,
@@ -288,7 +295,7 @@ mod tests {
             .args([
                 "s_server",
                 "-quiet",
-                "-WWW",
+                mode,
                 "-cert",
                 "../tls.crt",
                 "-key",
@@ -311,6 +318,31 @@ mod tests {
     }
 
     #[test]
+    fn a_file_the_server_does_not_have_is_an_error() {
+        let dir = TempDir::new();
+        let public = keypair(&dir, "key");
+        let signers = signers(&dir, &public);
+        let state = dir.path("state");
+        fs::create_dir(dir.path("www")).unwrap();
+        let ok = "HTTP/1.0 200 OK\r\n\r\n";
+        let list = format!("{ok}{}", text(5, signed::now()));
+        fs::write(dir.path("www/list"), list).unwrap();
+        let gone = "HTTP/1.0 404 Not Found\r\n\r\n";
+        fs::write(dir.path("www/list.sig"), gone).unwrap();
+        let server = serve(&dir, "-HTTP");
+        let config = Config {
+            server: "web1".into(),
+            url: format!("https://127.0.0.1:{}", server.1),
+            ca: Some(dir.path("ca.crt")),
+        };
+        let error = fetch(&config, &signers, &state).unwrap_err();
+        assert!(
+            error.contains("list.sig") && error.contains("404"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn downloads_over_https_with_the_given_ca_only() {
         let dir = TempDir::new();
         let public = keypair(&dir, "key");
@@ -323,7 +355,7 @@ mod tests {
         };
         let now = signed::now();
         publish(&text(5, now));
-        let server = serve(&dir);
+        let server = serve(&dir, "-WWW");
         let mut config = Config {
             server: "web1".into(),
             url: format!("https://127.0.0.1:{}", server.1),
