@@ -41,7 +41,7 @@ gatelord publish
 
 3. Serve the list over HTTPS and sign it again every hour: [docs/install.md](docs/install.md#publisher).
 
-4. On the server (as root), with the program and `list_key.pub` copied there, try first, then install.
+4. On the server (as root), first put an [emergency key](docs/security.md#emergency-key) in root's `authorized_keys` and test it. Then, with the program and `list_key.pub` copied there, try first, then install.
 
 ```bash
 ./gatelord install --server web1 --url https://gatelord.example.com --signer list_key.pub --dry-run
