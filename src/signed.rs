@@ -124,7 +124,9 @@ fn create_public_dir(dir: &Path) -> Result<(), String> {
         .filter(|path| path.file_name().is_some() && !path.exists())
         .collect();
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    missing.into_iter().try_for_each(|path| set_mode(path, 0o755))
+    missing
+        .into_iter()
+        .try_for_each(|path| set_mode(path, 0o755))
 }
 
 /// Creates `base` if needed and keeps other gatelord writers out until the file is dropped.
