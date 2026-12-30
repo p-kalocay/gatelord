@@ -4,6 +4,7 @@ mod list;
 mod lookup;
 mod publish;
 mod signed;
+mod sshd;
 
 use std::io::Write;
 use std::path::Path;
@@ -15,12 +16,13 @@ use lookup::Kind;
 const USAGE: &str = "usage:
   gatelord check <file>
   gatelord publish [--resign] [--list <file>] [--key <file>] [--out <dir>]
-  gatelord fetch
+  gatelord fetch [--require]
   gatelord principals <account>
   gatelord keys <account>
   gatelord install --server <name> --url https://... --signer <list_key.pub>
-                   [--ca <file>] [--user-ca <file>] [--allow-no-root] [--dry-run]
-  gatelord uninstall [--dry-run]";
+                   [--ca <file>] [--user-ca <file>] [--replace-user-ca]
+                   [--allow-no-root] [--allow-match] [--dry-run]
+  gatelord uninstall [--allow-no-root] [--dry-run]";
 
 const PUBLISH_LIST: &str = "/etc/gatelord/list.toml";
 const PUBLISH_KEY: &str = "/etc/gatelord/list_key";
@@ -31,12 +33,12 @@ fn main() -> ExitCode {
     let result = match args.split_first() {
         Some((&"check", [file])) => check(Path::new(file)),
         Some((&"publish", options)) => publish(options),
-        Some((&"fetch", [])) => fetch(),
+        Some((&"fetch", [])) => fetch(false),
+        Some((&"fetch", ["--require"])) => fetch(true),
         Some((&"principals", [account])) => lookup(Kind::Principals, account),
         Some((&"keys", [account])) => lookup(Kind::Keys, account),
         Some((&"install", options)) => install(options),
-        Some((&"uninstall", [])) => uninstall(false),
-        Some((&"uninstall", ["--dry-run"])) => uninstall(true),
+        Some((&"uninstall", options)) => uninstall(options),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -50,7 +52,9 @@ fn main() -> ExitCode {
 
 fn check(file: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    list::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    list::parse(&text)
+        .and_then(|list| list.check_keys())
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     println!("{}: ok", file.display());
     Ok(())
 }
@@ -77,15 +81,18 @@ fn publish(options: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn fetch() -> Result<(), String> {
+fn fetch(require: bool) -> Result<(), String> {
     // A run as another user would leave files the service cannot replace.
     if install::owner("/proc/self")? != install::owner(COPY)? {
         return Err("run it as: systemctl start gatelord-fetch.service".into());
     }
     let config = fetch::Config::read(Path::new(CONFIG))?;
-    match fetch::fetch(&config, Path::new(SIGNERS), Path::new(COPY))
-        .map_err(|e| format!("download rejected, keeping the last copy: {e}"))?
-    {
+    let mut outcome = fetch::fetch(&config, Path::new(SIGNERS), Path::new(COPY))
+        .map_err(|e| format!("download rejected, keeping the last copy: {e}"))?;
+    if require {
+        outcome = outcome.require()?;
+    }
+    match outcome {
         fetch::Outcome::Updated(serial) => println!("gatelord: list updated to number {serial}"),
         fetch::Outcome::Unchanged => {}
         fetch::Outcome::Unreachable(why) => {
@@ -112,11 +119,20 @@ fn lookup(kind: Kind, account: &str) -> Result<(), String> {
 fn install(args: &[&str]) -> Result<(), String> {
     let (mut server, mut url, mut signer, mut ca, mut user_ca) = (None, None, None, None, None);
     let (mut allow_no_root, mut dry_run) = (false, false);
+    let (mut allow_match, mut replace_user_ca) = (false, false);
     let mut args = args.iter();
     while let Some(&option) = args.next() {
         let target = match option {
             "--allow-no-root" => {
                 allow_no_root = true;
+                continue;
+            }
+            "--allow-match" => {
+                allow_match = true;
+                continue;
+            }
+            "--replace-user-ca" => {
+                replace_user_ca = true;
                 continue;
             }
             "--dry-run" => {
@@ -139,6 +155,8 @@ fn install(args: &[&str]) -> Result<(), String> {
         ca: ca.map(Into::into),
         user_ca: user_ca.map(Into::into),
         allow_no_root,
+        allow_match,
+        replace_user_ca,
     };
     install::require_root()?;
     let list = install::download_once(&options)?;
@@ -146,14 +164,28 @@ fn install(args: &[&str]) -> Result<(), String> {
         root: Path::new("/"),
         run: &install::run_command,
     };
+    if !dry_run {
+        install::ignore_hangups();
+    }
     install::install(&host, &options, &list, dry_run)
 }
 
-fn uninstall(dry_run: bool) -> Result<(), String> {
+fn uninstall(args: &[&str]) -> Result<(), String> {
+    let (mut allow_no_root, mut dry_run) = (false, false);
+    for &option in args {
+        match option {
+            "--allow-no-root" => allow_no_root = true,
+            "--dry-run" => dry_run = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
     install::require_root()?;
     let host = Host {
         root: Path::new("/"),
         run: &install::run_command,
     };
-    install::uninstall(&host, dry_run)
+    if !dry_run {
+        install::ignore_hangups();
+    }
+    install::uninstall(&host, dry_run, allow_no_root)
 }

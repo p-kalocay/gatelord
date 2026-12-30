@@ -35,6 +35,20 @@ pub fn check_age(issued: u64, now: u64) -> Result<(), String> {
     }
 }
 
+/// Whether OpenSSH can read `key`, a "type base64" line.
+pub fn valid_key(key: &str) -> Result<bool, String> {
+    let mut child = Command::new(SSH_KEYGEN)
+        .args(["-l", "-f", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{SSH_KEYGEN}: {e}"))?;
+    let written = child.stdin.take().map(|mut stdin| writeln!(stdin, "{key}"));
+    let status = child.wait().map_err(|e| format!("{SSH_KEYGEN}: {e}"))?;
+    Ok(status.success() && matches!(written, Some(Ok(()))))
+}
+
 /// One line of the `allowed_signers` file for a list public key.
 pub fn signer_line(public_key: &str) -> String {
     format!("{SIGNER} namespaces=\"{NAMESPACE}\" {public_key}\n")

@@ -31,7 +31,12 @@ pub fn publish(list_file: &Path, key: &Path, out: &Path, resign: bool) -> Result
         let bytes = signed::read_limited(list_file, MAX_LIST_BYTES)?;
         String::from_utf8(bytes).map_err(|_| "list is not UTF-8")?
     };
-    list::parse(&source).map_err(|e| format!("{}: {e}", list_file.display()))?;
+    let at = |e: String| format!("{}: {e}", list_file.display());
+    let parsed = list::parse(&source).map_err(at)?;
+    // Not when signing again: that must keep working, or the published list expires.
+    if !resign {
+        parsed.check_keys().map_err(at)?;
+    }
 
     let now = signed::now();
     // At least the clock, so a publisher that lost its output does not start below the servers.
@@ -86,6 +91,14 @@ mod tests {
         let (bytes, list) = read();
         assert_eq!(list.list.principals("web1", "deploy"), ["carl"]);
         assert!(String::from_utf8(bytes).unwrap().ends_with(LIST));
+
+        fs::write(
+            &file,
+            format!("[people.eve]\nkeys = [\"ssh-ed25519 AAAAB3Nz\"]\n{LIST}"),
+        )
+        .unwrap();
+        let error = publish(&file, &key, &out, false).unwrap_err();
+        assert!(error.contains("people.eve"), "{error}");
 
         assert!(publish(&file, &dir.path("no-key"), &out, false).is_err());
         assert_eq!(read().1.serial, second);

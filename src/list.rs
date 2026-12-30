@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use toml::{Table, Value};
 
+use crate::signed;
+
 pub const MAX_LIST_BYTES: usize = 1024 * 1024;
 
 const PEOPLE: &str = "people";
@@ -35,6 +37,20 @@ pub struct Signed {
 }
 
 impl List {
+    /// Asks OpenSSH about every key; for the publisher, too slow for each login.
+    pub fn check_keys(&self) -> Result<(), String> {
+        for (name, keys) in &self.people {
+            for key in keys {
+                if !signed::valid_key(key)? {
+                    return Err(format!(
+                        "people.{name}: OpenSSH cannot read this key: {key:?}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Certificate principals allowed to log in: the names of the people.
     pub fn principals(&self, server: &str, account: &str) -> Vec<&str> {
         let rule = self.rules.get(&(server.to_owned(), account.to_owned()));

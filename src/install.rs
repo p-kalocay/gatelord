@@ -1,13 +1,15 @@
 //! `gatelord install` / `uninstall`: set up or remove gatelord on a server.
 
-use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::fs::{self, DirBuilder, File};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::fetch::{self, Config, Outcome};
 use crate::list::{self, List};
 use crate::signed;
+use crate::sshd;
 
 pub const BINARY: &str = "/usr/local/lib/gatelord/gatelord";
 pub const CONFIG: &str = "/etc/gatelord/config.toml";
@@ -21,9 +23,13 @@ const TIMER: &str = "/etc/systemd/system/gatelord-fetch.timer";
 const DROP_IN: &str = "/etc/ssh/sshd_config.d/00-gatelord.conf";
 const FETCH_USER: &str = "gatelord-fetch";
 const LOOKUP_USER: &str = "gatelord-lookup";
+/// The drop-in comes first, so that a restore puts sshd back before anything else.
 const FILES: [&str; 8] = [
-    BINARY, CONFIG, SIGNERS, CA, USER_CA, SERVICE, TIMER, DROP_IN,
+    DROP_IN, BINARY, CONFIG, SIGNERS, CA, USER_CA, SERVICE, TIMER,
 ];
+/// The copy as it was before an install, next to it in a directory only root can change.
+const SAVED_COPY: &str = "/var/lib/gatelord/copy.saved";
+const SAVING_COPY: &str = "/var/lib/gatelord/copy.saving";
 /// Parents first.
 const OWN_DIRS: [&str; 4] = [
     "/etc/gatelord",
@@ -37,6 +43,8 @@ Description=gatelord: refresh the local access list
 
 [Service]
 Type=oneshot
+TimeoutStartSec=60
+MemoryMax=64M
 User=gatelord-fetch
 ExecStart=/usr/local/lib/gatelord/gatelord fetch
 NoNewPrivileges=yes
@@ -90,6 +98,9 @@ pub struct Options {
     pub ca: Option<PathBuf>,
     pub user_ca: Option<PathBuf>,
     pub allow_no_root: bool,
+    /// Install although Match blocks override what gatelord sets.
+    pub allow_match: bool,
+    pub replace_user_ca: bool,
 }
 
 pub fn owner(path: &str) -> Result<u32, String> {
@@ -107,11 +118,25 @@ pub fn require_root() -> Result<(), String> {
 
 /// Downloads the list the way the server will, into a temporary directory.
 pub fn download_once(options: &Options) -> Result<List, String> {
-    let dir = std::env::temp_dir().join(format!("gatelord-install-{}", std::process::id()));
-    fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dir = private_temp_dir()?;
     let result = download_into(options, &dir);
     fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     result
+}
+
+/// A new directory only we can enter, with a name nobody can guess and take first.
+fn private_temp_dir() -> Result<PathBuf, String> {
+    let mut random = [0; 16];
+    File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut random))
+        .map_err(|e| format!("/dev/urandom: {e}"))?;
+    let name = u128::from_ne_bytes(random);
+    let dir = std::env::temp_dir().join(format!("gatelord-install-{name:032x}"));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
 }
 
 fn download_into(options: &Options, dir: &Path) -> Result<List, String> {
@@ -153,12 +178,33 @@ fn root_access(list: &List, server: &str, trusts_user_ca: bool) -> bool {
         || (trusts_user_ca && !list.principals(server, "root").is_empty())
 }
 
-fn sshd_value<'a>(settings: &'a str, name: &str) -> Option<&'a str> {
-    // OpenSSH 10.6 prints the names as written here, older releases in lowercase.
-    settings.lines().find_map(|line| {
-        let (key, value) = line.split_once(' ')?;
-        key.eq_ignore_ascii_case(name).then_some(value)
-    })
+/// `--max-filesize` stops a download of unknown size only from curl 8.4 on.
+fn check_curl(version: &str) -> Result<(), String> {
+    let number = version.split_whitespace().nth(1).and_then(|number| {
+        let mut parts = number.split('.').map(|part| part.parse::<u32>().ok());
+        Some((parts.next()??, parts.next()??))
+    });
+    if number.is_some_and(|number| number >= (8, 4)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "curl 8.4 or newer is needed, found: {:?}",
+            version.lines().next().unwrap_or_default()
+        ))
+    }
+}
+
+/// Ignores SIGHUP and SIGINT, so a lost session cannot stop us halfway. Commands we run
+/// inherit this.
+pub fn ignore_hangups() {
+    unsafe extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    const SIG_IGN: usize = 1;
+    for signum in [1 /* SIGHUP */, 2 /* SIGINT */] {
+        // SAFETY: signal(2) from the C library; ignoring a signal runs no code of ours.
+        unsafe { signal(signum, SIG_IGN) };
+    }
 }
 
 /// The sshd settings gatelord needs, as `(name in sshd -T, value)`.
@@ -169,6 +215,8 @@ fn sshd_settings(user_ca: bool) -> Vec<(&'static str, String)> {
             format!("{BINARY} principals %u"),
         ),
         ("AuthorizedPrincipalsCommandUser", LOOKUP_USER.into()),
+        // A principals file would be accepted as well as the command, past the list.
+        ("AuthorizedPrincipalsFile", "none".into()),
         ("AuthorizedKeysCommand", format!("{BINARY} keys %u")),
         ("AuthorizedKeysCommandUser", LOOKUP_USER.into()),
         ("PasswordAuthentication", "no".into()),
@@ -224,6 +272,73 @@ impl Host<'_> {
         Ok(())
     }
 
+    /// Would sshd still let root in with what the list or `keys` offer?
+    fn root_may_log_in(&self, settings: &str) -> Result<(), String> {
+        let groups = self.run("id", &["-Gn", "root"])?;
+        sshd::root_may_log_in(settings, &groups.split_whitespace().collect::<Vec<_>>())
+    }
+
+    /// A plain key in root's `authorized_keys`: a way in that does not depend on gatelord.
+    fn root_has_own_key(&self, settings: &str) -> Result<bool, String> {
+        if self.root_may_log_in(settings).is_err() {
+            return Ok(false);
+        }
+        let files = sshd::value(settings, "AuthorizedKeysFile")
+            .unwrap_or(".ssh/authorized_keys .ssh/authorized_keys2");
+        for file in files.split_whitespace().filter(|&file| file != "none") {
+            let file = file.replace("%h", "/root").replace("%u", "root");
+            let file = Path::new("/root").join(file);
+            let Some(file) = file.to_str() else { continue };
+            let Some((content, _)) = self.read(file)? else {
+                continue;
+            };
+            for line in String::from_utf8_lossy(&content).lines() {
+                // Lines with options are not counted: they may limit what the key can do.
+                if let Ok(key) = list::public_key(line, file)
+                    && signed::valid_key(&key)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Does the file at `path` hold nothing but `key`?
+    fn holds_only_key(&self, path: &str, key: &str) -> Result<bool, String> {
+        let Some((content, _)) = self.read(path)? else {
+            return Ok(false);
+        };
+        let text = String::from_utf8_lossy(&content);
+        let mut lines = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'));
+        Ok(lines.all(|line| list::public_key(line, path).is_ok_and(|other| other == key)))
+    }
+
+    /// Keeps the copy, with its serial floor, for a restore.
+    fn save_copy(&self) -> Result<(), String> {
+        if !self.path(COPY).exists() {
+            return Ok(());
+        }
+        let (from, to) = (self.path(COPY), self.path(SAVING_COPY));
+        let (Some(from), Some(to)) = (from.to_str(), to.to_str()) else {
+            return Err("path is not UTF-8".into());
+        };
+        // -a: this user's symlinks are copied, never followed as root.
+        self.run("cp", &["-a", from, to])?;
+        fs::rename(self.path(SAVING_COPY), self.path(SAVED_COPY))
+            .map_err(|e| format!("{SAVED_COPY}: {e}"))
+    }
+
+    fn remove_tree(&self, path: &str) -> Result<(), String> {
+        match fs::remove_dir_all(self.path(path)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{path}: {e}")),
+            _ => Ok(()),
+        }
+    }
+
     fn user_exists(&self, user: &str) -> bool {
         self.run("getent", &["passwd", user]).is_ok()
     }
@@ -233,9 +348,16 @@ impl Host<'_> {
         let path = self.path(path);
         let new = path.with_added_extension("new");
         let error = |e: std::io::Error| format!("{}: {e}", path.display());
-        fs::write(&new, content).map_err(error)?;
+        let mut file = File::create(&new).map_err(error)?;
+        file.write_all(content).map_err(error)?;
         signed::set_mode(&new, mode)?;
-        fs::rename(&new, &path).map_err(error)
+        // On disk before the rename, or a crash can leave an empty file under the real name.
+        file.sync_all().map_err(error)?;
+        fs::rename(&new, &path).map_err(error)?;
+        let parent = path.parent().ok_or("no parent directory")?;
+        File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(error)
     }
 
     fn remove(&self, path: &str) -> Result<(), String> {
@@ -284,10 +406,13 @@ impl Before {
         })
     }
 
+    fn content(&self, path: &str) -> Option<&[u8]> {
+        let (_, old) = self.files.iter().find(|(p, _)| *p == path)?;
+        old.as_ref().map(|(content, _)| content.as_slice())
+    }
+
     fn had(&self, path: &str) -> bool {
-        self.files
-            .iter()
-            .any(|(p, old)| *p == path && old.is_some())
+        self.content(path).is_some()
     }
 
     /// Tries every step and returns what failed.
@@ -295,24 +420,48 @@ impl Before {
         let mut failed = Vec::new();
         let mut note = |result: Result<(), String>| failed.extend(result.err());
         let run = |program: &str, args: &[&str]| host.run(program, args).map(drop);
-        if !self.had(TIMER) && host.path(TIMER).exists() {
-            note(run(
-                "systemctl",
-                &["disable", "--now", "gatelord-fetch.timer"],
-            ));
+        let put_back = |path: &str, old: &Option<Saved>| match old {
+            Some((content, mode)) => host.write(path, content, *mode),
+            None => host.remove(path),
+        };
+        let (drop_in, others): (Vec<_>, Vec<_>) =
+            self.files.iter().partition(|(path, _)| *path == DROP_IN);
+        for (path, old) in drop_in {
+            note(put_back(path, old));
         }
-        for (path, old) in &self.files {
-            note(match old {
-                Some((content, mode)) => host.write(path, content, *mode),
-                None => host.remove(path),
-            });
+        // The timer must not fetch while the files and the copy go back.
+        if host.path(TIMER).exists() {
+            if self.had(TIMER) {
+                note(run(
+                    "systemctl",
+                    &["stop", "gatelord-fetch.timer", "gatelord-fetch.service"],
+                ));
+            } else {
+                note(run(
+                    "systemctl",
+                    &["disable", "--now", "gatelord-fetch.timer"],
+                ));
+            }
         }
+        for (path, old) in others {
+            note(put_back(path, old));
+        }
+        if host.path(SAVED_COPY).exists() {
+            note(host.remove_tree(COPY).and_then(|()| {
+                fs::rename(host.path(SAVED_COPY), host.path(COPY))
+                    .map_err(|e| format!("{SAVED_COPY}: {e}"))
+            }));
+        }
+        note(host.remove_tree(SAVING_COPY));
         note(run("systemctl", &["daemon-reload"]));
         if restart {
             note(host.restart_sshd());
         }
-        if self.missing_dirs.contains(&COPY) && host.path(COPY).exists() {
-            note(fs::remove_dir_all(host.path(COPY)).map_err(|e| format!("{COPY}: {e}")));
+        if self.had(TIMER) {
+            note(run("systemctl", &["start", "gatelord-fetch.timer"]));
+        }
+        if self.missing_dirs.contains(&COPY) {
+            note(host.remove_tree(COPY));
         }
         for dir in self.missing_dirs.iter().rev() {
             // Only removes an empty directory; anything else in it is not ours to delete.
@@ -342,19 +491,50 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         .map(public_key_file)
         .transpose()?;
 
+    check_curl(&host.run("/usr/bin/curl", &["--version"])?)?;
     host.sshd("-t")
         .map_err(|e| format!("sshd settings are already broken, fix them first: {e}"))?;
     let settings = host.sshd("-T")?;
-    let trusts_user_ca = user_ca.is_some()
-        // Our own file does not count: without --user-ca it is removed below.
-        || sshd_value(&settings, "TrustedUserCAKeys")
-            .is_some_and(|value| value != "none" && value != USER_CA);
-    if !options.allow_no_root && !root_access(list, &options.server, trusts_user_ca) {
+    let overriding = sshd::overriding_match_lines(host.root)?;
+    if !options.allow_match && !overriding.is_empty() {
         return Err(format!(
-            "the list gives no certificate or key access to root on {:?}. Add it to the list, \
-             or pass --allow-no-root if you have another way in",
-            options.server
+            "these Match blocks override what gatelord sets, and `sshd -T` does not show it:\n\
+             {}\nremove them, or pass --allow-match",
+            overriding.join("\n")
         ));
+    }
+    // Our own file does not count: without --user-ca it is removed below.
+    let other_ca = sshd::value(&settings, "TrustedUserCAKeys")
+        .filter(|&value| value != "none" && value != USER_CA);
+    if let (Some(path), Some(key)) = (other_ca, &user_ca)
+        && !options.replace_user_ca
+        && !host.holds_only_key(path, key)?
+    {
+        return Err(format!(
+            "sshd already trusts other user CA keys ({path}), which --user-ca would replace. \
+             Pass --replace-user-ca if that is what you want"
+        ));
+    }
+    if !options.allow_no_root {
+        let trusts_user_ca = user_ca.is_some() || other_ca.is_some();
+        if !root_access(list, &options.server, trusts_user_ca) {
+            return Err(format!(
+                "the list gives no certificate or key access to root on {:?}. Add it to the list, \
+                 or pass --allow-no-root if you have another way in",
+                options.server
+            ));
+        }
+        host.root_may_log_in(&settings).map_err(|why| {
+            format!("{why}: the list would not get you into root. Fix it, or pass --allow-no-root")
+        })?;
+    }
+    if let Some(file) = sshd::value(&settings, "AuthorizedPrincipalsFile")
+        && file != "none"
+    {
+        println!(
+            "note: `AuthorizedPrincipalsFile {file}` is overridden with `none`, \
+             only the list counts for certificates"
+        );
     }
 
     if dry_run {
@@ -372,6 +552,13 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
     }
 
     let before = Before::take(host)?;
+    // Left over from an install that was killed.
+    host.remove_tree(SAVING_COPY)?;
+    host.remove_tree(SAVED_COPY)?;
+    // Another signing key starts over: the old copy and its serial must not count.
+    let new_signer = before
+        .content(SIGNERS)
+        .is_none_or(|old| old != signers.as_bytes());
     let mut restarted = false;
     let result = (|| {
         for user in &before.missing_users {
@@ -387,6 +574,16 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
                     user,
                 ],
             )?;
+        }
+        if before.had(TIMER) {
+            host.run(
+                "systemctl",
+                &["stop", "gatelord-fetch.timer", "gatelord-fetch.service"],
+            )?;
+        }
+        host.save_copy()?;
+        if new_signer {
+            host.remove_tree(COPY)?;
         }
         for dir in OWN_DIRS {
             let path = host.path(dir);
@@ -420,6 +617,11 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         host.run("systemctl", &["daemon-reload"])?;
 
         // Prove that both users can do their part before sshd depends on them.
+        // The service succeeds when the server is unreachable, so ask for a real download first.
+        host.run(
+            "runuser",
+            &["-u", FETCH_USER, "--", BINARY, "fetch", "--require"],
+        )?;
         host.run("systemctl", &["start", "gatelord-fetch.service"])?;
         host.run(
             "runuser",
@@ -430,7 +632,7 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         host.sshd("-t")?;
         let effective = host.sshd("-T")?;
         for (name, value) in sshd_settings(user_ca.is_some()) {
-            if sshd_value(&effective, name) != Some(value.as_str()) {
+            if sshd::value(&effective, name) != Some(value.as_str()) {
                 return Err(format!(
                     "sshd does not use `{name} {value}`: another setting comes first, or \
                      sshd_config does not include sshd_config.d"
@@ -444,6 +646,9 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         Ok(())
     })();
 
+    if result.is_ok() {
+        host.remove_tree(SAVED_COPY)?;
+    }
     result.map_err(|error: String| {
         let failed = before.restore(host, restarted);
         if failed.is_empty() {
@@ -457,9 +662,17 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
     })
 }
 
-pub fn uninstall(host: &Host, dry_run: bool) -> Result<(), String> {
+pub fn uninstall(host: &Host, dry_run: bool, allow_no_root: bool) -> Result<(), String> {
     if !FILES.iter().any(|path| host.path(path).exists()) {
         return Err("gatelord is not installed here".into());
+    }
+    // Without the drop-in sshd does not ask gatelord, so removing it takes nothing away.
+    if !allow_no_root && host.path(DROP_IN).exists() && !host.root_has_own_key(&host.sshd("-T")?)? {
+        return Err(
+            "no key of its own lets root in here (authorized_keys), so uninstalling may lock \
+             you out. Add one, or pass --allow-no-root if you have another way in"
+                .into(),
+        );
     }
     println!(
         "warning: access that exists only through the list ends now; authorized_keys and other \
@@ -493,8 +706,8 @@ pub fn uninstall(host: &Host, dry_run: bool) -> Result<(), String> {
         host.remove(path)?;
     }
     host.run("systemctl", &["daemon-reload"])?;
-    if host.path(COPY).exists() {
-        fs::remove_dir_all(host.path(COPY)).map_err(|e| format!("{COPY}: {e}"))?;
+    for dir in [COPY, SAVED_COPY, SAVING_COPY] {
+        host.remove_tree(dir)?;
     }
     // A publisher on the same machine keeps its key and output in these.
     for dir in OWN_DIRS.iter().rev() {
@@ -522,6 +735,8 @@ mod tests {
         users: RefCell<BTreeSet<String>>,
         /// Commands starting with this fail.
         fail: RefCell<Option<&'static str>>,
+        /// sshd settings that exist besides our drop-in, as `sshd -T` prints them.
+        settings: RefCell<String>,
     }
 
     impl Fake {
@@ -531,6 +746,7 @@ mod tests {
                 calls: RefCell::default(),
                 users: RefCell::default(),
                 fail: RefCell::default(),
+                settings: RefCell::default(),
             }
         }
 
@@ -554,7 +770,14 @@ mod tests {
                         let (name, value) = line.split_once(' ')?;
                         Some(format!("{} {value}\n", name.to_lowercase()))
                     };
-                    return Ok(text.unwrap_or_default().lines().filter_map(lower).collect());
+                    let ours: String = text.unwrap_or_default().lines().filter_map(lower).collect();
+                    return Ok(ours + &self.settings.borrow());
+                }
+                "curl" => return Ok("curl 8.4.0 (test)\n".into()),
+                "id" => return Ok("root\n".into()),
+                "cp" => {
+                    let status = Command::new("cp").args(args).status().unwrap();
+                    assert!(status.success());
                 }
                 _ => {}
             }
@@ -594,6 +817,8 @@ mod tests {
             ca: None,
             user_ca: Some(keys.path("userca.pub")),
             allow_no_root: false,
+            allow_match: false,
+            replace_user_ca: false,
         }
     }
 
@@ -602,17 +827,6 @@ mod tests {
             "[people.carl]\n[people.dana]\nkeys = [\"ssh-ed25519 AAAAB3Nz\"]\n{rule}"
         ))
         .unwrap()
-    }
-
-    #[test]
-    fn sshd_names_match_in_any_case() {
-        for settings in ["TrustedUserCAKeys none\n", "trustedusercakeys none\n"] {
-            assert_eq!(sshd_value(settings, "TrustedUserCAKeys"), Some("none"));
-        }
-        assert_eq!(
-            sshd_value("AuthorizedKeysCommandUser x\n", "AuthorizedKeysCommand"),
-            None
-        );
     }
 
     #[test]
@@ -650,7 +864,8 @@ mod tests {
         install(&host, &options, &no_root, true).unwrap();
         assert_eq!(fake.files(), []);
         for call in fake.calls.borrow().iter() {
-            assert!(call == "sshd -t" || call == "sshd -T", "{call}");
+            let read_only = ["sshd -t", "sshd -T", "curl --version", "id -Gn root"];
+            assert!(read_only.contains(&call.as_str()), "{call}");
         }
     }
 
@@ -672,12 +887,12 @@ mod tests {
         assert!(!fake.ran("systemctl reload"));
         assert_eq!(fake.users.borrow().len(), 2);
 
-        uninstall(&host, true).unwrap();
+        uninstall(&host, true, true).unwrap();
         assert_eq!(fake.files(), installed);
-        uninstall(&host, false).unwrap();
+        uninstall(&host, false, true).unwrap();
         assert_eq!(fake.files(), []);
         assert!(fake.users.borrow().is_empty());
-        assert!(uninstall(&host, false).is_err());
+        assert!(uninstall(&host, false, true).is_err());
     }
 
     #[test]
@@ -710,7 +925,7 @@ mod tests {
         install(&host, &options(&keys), &list, false).unwrap();
         let installed = fake.files();
         *fake.fail.borrow_mut() = Some("systemctl restart ssh");
-        assert!(uninstall(&host, false).is_err());
+        assert!(uninstall(&host, false, true).is_err());
         assert_eq!(fake.files(), installed);
     }
 
@@ -751,5 +966,243 @@ mod tests {
             assert_eq!(fake.files(), installed, "{fail}");
             assert_eq!(fake.users.borrow().len(), 2);
         }
+    }
+
+    /// Runs `test` with a fake machine, its host, install options and a list giving carl root.
+    fn on_fake(test: impl FnOnce(&Fake, &Host, Options, &List, &TempDir)) {
+        let (fake, keys) = (Fake::new(), TempDir::new());
+        let run = |p: &str, a: &[&str]| fake.run(p, a);
+        let host = Host {
+            root: &fake.dir.0,
+            run: &run,
+        };
+        let list = list_with("[web1.root]\nallow = [\"carl\"]\n");
+        test(&fake, &host, options(&keys), &list, &keys);
+    }
+
+    fn put(fake: &Fake, path: &str, text: &str) {
+        let path = fake.dir.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn an_existing_principals_file_is_switched_off() {
+        on_fake(|fake, host, options, list, _| {
+            *fake.settings.borrow_mut() = "authorizedprincipalsfile /etc/ssh/p/%u\n".into();
+            install(host, &options, list, false).unwrap();
+            let drop_in = fs::read_to_string(host.path(DROP_IN)).unwrap();
+            assert!(
+                drop_in.contains("AuthorizedPrincipalsFile none\n"),
+                "{drop_in}"
+            );
+        });
+    }
+
+    #[test]
+    fn match_blocks_that_override_us_need_a_flag() {
+        on_fake(|fake, host, mut options, list, _| {
+            put(
+                fake,
+                "etc/ssh/sshd_config",
+                "Include conf.d/*.conf\nPort 22\n",
+            );
+            put(
+                fake,
+                "etc/ssh/conf.d/a.conf",
+                "  \"match\" User x\n\tPasswordAuthentication=yes\n",
+            );
+            let before = fake.files();
+            let error = install(host, &options, list, false).unwrap_err();
+            assert!(error.contains("a.conf:2"), "{error}");
+            assert_eq!(fake.files(), before);
+            options.allow_match = true;
+            install(host, &options, list, false).unwrap();
+        });
+    }
+
+    #[test]
+    fn root_lockout_settings_are_seen() {
+        for blocking in [
+            "permitrootlogin no\n",
+            "permitrootlogin forced-commands-only\n",
+            "pubkeyauthentication no\n",
+            "allowusers admin\n",
+            "allowusers root@10.0.0.1\n",
+            "denyusers admin\ndenyusers ro?t\n",
+            "allowgroups wheel\n",
+            "denygroups r*\n",
+        ] {
+            on_fake(|fake, host, options, list, _| {
+                *fake.settings.borrow_mut() = blocking.into();
+                let error = install(host, &options, list, false).unwrap_err();
+                assert!(error.contains("root"), "{blocking}: {error}");
+                assert_eq!(fake.files(), [], "{blocking}");
+            });
+        }
+        on_fake(|fake, host, options, list, _| {
+            *fake.settings.borrow_mut() =
+                "permitrootlogin without-password\nallowusers a\nallowusers ro*\nallowgroups root\n".into();
+            install(host, &options, list, false).unwrap();
+        });
+    }
+
+    #[test]
+    fn another_user_ca_is_not_replaced_unasked() {
+        on_fake(|fake, host, mut options, list, keys| {
+            put(
+                fake,
+                "etc/ssh/old_ca.pub",
+                &format!("{}\n", keypair(keys, "oldca")),
+            );
+            *fake.settings.borrow_mut() = "trustedusercakeys /etc/ssh/old_ca.pub\n".into();
+            let error = install(host, &options, list, false).unwrap_err();
+            assert!(error.contains("--replace-user-ca"), "{error}");
+            options.replace_user_ca = true;
+            install(host, &options, list, false).unwrap();
+        });
+        on_fake(|fake, host, options, list, keys| {
+            let same = fs::read_to_string(keys.path("userca.pub")).unwrap();
+            put(fake, "etc/ssh/old_ca.pub", &same);
+            *fake.settings.borrow_mut() = "trustedusercakeys /etc/ssh/old_ca.pub\n".into();
+            install(host, &options, list, false).unwrap();
+        });
+    }
+
+    #[test]
+    fn old_curl_is_refused() {
+        assert!(check_curl("curl 8.4.0 (x)").is_ok());
+        assert!(check_curl("curl 10.0.0 (x)").is_ok());
+        assert!(check_curl("curl 8.3.9 (x)").is_err());
+        assert!(check_curl("curl 7.88.1 (x)").is_err());
+        assert!(check_curl("something else").is_err());
+    }
+
+    #[test]
+    fn uninstall_keeps_a_way_into_root() {
+        on_fake(|fake, host, options, list, keys| {
+            install(host, &options, list, false).unwrap();
+            let installed = fake.files();
+            for dry_run in [true, false] {
+                let error = uninstall(host, dry_run, false).unwrap_err();
+                assert!(error.contains("--allow-no-root"), "{error}");
+                assert_eq!(fake.files(), installed);
+            }
+            let key = keypair(keys, "mine");
+            put(
+                fake,
+                "root/.ssh/authorized_keys",
+                "command=\"true\" ssh-ed25519 AAAAB3Nz\nssh-ed25519 AAAAB3Nz\n",
+            );
+            assert!(uninstall(host, false, false).is_err(), "no usable key");
+            put(
+                fake,
+                "root/.ssh/authorized_keys",
+                &format!("# x\n{key} me\n"),
+            );
+            *fake.settings.borrow_mut() = "authorizedkeysfile .ssh/authorized_keys\n".into();
+            uninstall(host, false, false).unwrap();
+        });
+    }
+
+    fn copy_of(host: &Host) -> Option<String> {
+        fs::read_to_string(host.path(COPY).join("current/list")).ok()
+    }
+
+    /// What a fetch leaves behind.
+    fn put_copy(host: &Host, keys: &TempDir, serial: u64) {
+        let text = format!("serial = {serial}\nissued = 1\n[web1.root]\nallow = []\n");
+        crate::signed::testing::put_signed(&host.path(COPY), &keys.path("signer"), &text);
+    }
+
+    #[test]
+    fn a_new_signer_drops_the_copy_and_a_rollback_brings_it_back() {
+        on_fake(|fake, host, mut options, list, keys| {
+            install(host, &options, list, false).unwrap();
+            put_copy(host, keys, 7);
+            install(host, &options, list, false).unwrap();
+            assert!(
+                copy_of(host).is_some(),
+                "same signer keeps the serial floor"
+            );
+
+            keypair(keys, "signer2");
+            options.signer = keys.path("signer2.pub");
+            *fake.fail.borrow_mut() = Some("systemctl enable");
+            install(host, &options, list, false).unwrap_err();
+            assert!(copy_of(host).unwrap().contains("serial = 7"));
+
+            install(host, &options, list, false).unwrap();
+            assert_eq!(copy_of(host), None);
+            uninstall(host, false, true).unwrap();
+            assert_eq!(fake.files(), []);
+        });
+    }
+
+    #[test]
+    fn a_failed_install_puts_the_copy_back() {
+        on_fake(|fake, host, options, list, keys| {
+            install(host, &options, list, false).unwrap();
+            put_copy(host, keys, 7);
+            let installed = fake.files();
+            *fake.fail.borrow_mut() = Some("systemctl enable");
+            // The new fetch stored a later list before the failure.
+            let later = |p: &str, a: &[&str]| {
+                if a.contains(&"gatelord-fetch.service") && a.contains(&"start") {
+                    put_copy(host, keys, 99);
+                }
+                fake.run(p, a)
+            };
+            let failing = Host {
+                root: host.root,
+                run: &later,
+            };
+            install(&failing, &options, list, false).unwrap_err();
+            assert_eq!(fake.files(), installed);
+        });
+    }
+
+    #[test]
+    fn install_proves_that_the_fetch_user_can_download() {
+        on_fake(|fake, host, options, list, _| {
+            install(host, &options, list, false).unwrap();
+            assert!(fake.ran(&format!(
+                "runuser -u {FETCH_USER} -- {BINARY} fetch --require"
+            )));
+        });
+    }
+
+    #[test]
+    fn units_have_limits() {
+        assert!(SERVICE_UNIT.contains("\nTimeoutStartSec=60\n"));
+        assert!(SERVICE_UNIT.contains("\nMemoryMax=64M\n"));
+    }
+
+    #[test]
+    fn temporary_directories_are_private_and_unpredictable() {
+        let (a, b) = (private_temp_dir().unwrap(), private_temp_dir().unwrap());
+        assert_ne!(a, b);
+        assert_eq!(
+            fs::metadata(&a).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        fs::remove_dir(a).unwrap();
+        fs::remove_dir(b).unwrap();
+    }
+
+    #[test]
+    fn a_hangup_does_not_stop_us() {
+        ignore_hangups();
+        for signal in ["-HUP", "-INT"] {
+            let id = std::process::id().to_string();
+            assert!(
+                Command::new("kill")
+                    .args([signal, &id])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
