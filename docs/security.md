@@ -21,8 +21,9 @@ A server accepts a list only if the signature is right, its number is not lower 
 
 | Case | Result |
 |---|---|
-| publisher or network down | the last copy is used, for up to 7 days after it was signed. Then refused |
-| download broken, unsigned, older or expired, or a file answered with an HTTP error (missing, forbidden) | rejected, the last copy stays, `gatelord-fetch.service` fails |
+| no complete download: publisher or network down, TLS certificate error (expired, wrong name, unknown CA), timeout, cut-off download | counts as unreachable: `gatelord-fetch.service` **succeeds**, the last copy is used for up to 7 days after it was signed. Then refused |
+| the web server answers with an HTTP error (missing, forbidden), or a file is too large | rejected, the last copy stays, `gatelord-fetch.service` fails |
+| the list arrives but is unsigned, older, expired or signed in the future, or the URL redirects | rejected, the last copy stays, `gatelord-fetch.service` fails |
 | local copy missing, unreadable or changed | refused |
 | list with a mistake | `publish` refuses, the old list stays online |
 | publisher signing fails for 7 days | refused on every server |
@@ -35,6 +36,7 @@ A server accepts a list only if the signature is right, its number is not lower 
 - **Removal does not close an open session.** It applies to new logins.
 - Removal reaches a server at its next download, about every 30 seconds, only if the server can reach the publisher. The container test expects under 60 seconds.
 - **Nothing alerts you.** An unreachable publisher is not a failure of `gatelord-fetch.service`: it logs `server unreachable` and succeeds. A rejected download makes the service fail. Watch both in the journal, and watch `gatelord-resign.service` on the publisher.
+- **Renew the publisher's TLS certificate in time** ([install.md](install.md#look-after-the-publisher)). Once it has expired, no server gets updates and no service fails.
 - Every server gets the whole list: all names, public keys and rules. Any local user on a server can read the copy. Anyone who can reach the web server can download it; limit that with nginx `allow`.
 - `Match` blocks are checked only by `install`. One added later is not seen and can get past the list.
 - `cert-authority` lines in `authorized_keys` are not controlled by the list.
