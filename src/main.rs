@@ -64,6 +64,10 @@ fn check(file: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     list::parse(&text)
         .and_then(|list| list.check_keys())
+        .and_then(|()| {
+            let now = signed::now();
+            list::parse_signed(&publish::signed_text(now, now, &text)).map(drop)
+        })
         .map_err(|e| format!("{}: {e}", file.display()))?;
     println!("{}: ok", file.display());
     Ok(())

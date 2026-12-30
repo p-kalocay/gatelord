@@ -6,6 +6,12 @@ use std::path::Path;
 use crate::list::{self, MAX_LIST_BYTES};
 use crate::signed;
 
+/// The published form of an edited list. Parsing it can fail where the edited file parses
+/// (size, a byte order mark), so `check` parses it too.
+pub fn signed_text(serial: u64, issued: u64, source: &str) -> String {
+    format!("serial = {serial}\nissued = {issued}\n{source}")
+}
+
 /// Publishes `list_file`, or with `resign` the last published content with a new time,
 /// so that edits not yet published never go live on their own. Returns the new serial.
 /// On any error the old output stays.
@@ -41,7 +47,7 @@ pub fn publish(list_file: &Path, key: &Path, out: &Path, resign: bool) -> Result
     let now = signed::now();
     // At least the clock, so a publisher that lost its output does not start below the servers.
     let serial = previous.map_or(now, |(last, _)| now.max(last + 1));
-    let text = format!("serial = {serial}\nissued = {now}\n{source}");
+    let text = signed_text(serial, now, &source);
     list::parse_signed(&text)?;
 
     let version = signed::new_version_dir(out)?;

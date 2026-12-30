@@ -94,3 +94,20 @@ fn help_and_version_succeed_on_stdout() {
     }
     assert!(!gatelord(&[]).status.success(), "no command is an error");
 }
+
+#[test]
+fn check_rejects_what_only_the_published_form_shows() {
+    let dir = TempDir::new("published");
+    let list = dir.path("list.toml");
+    let rule = "[web1.deploy]\nallow = []\n";
+    let byte_order_mark = format!("\u{feff}{rule}");
+    let no_room_for_the_header = format!("{rule}{}", "#".repeat(1024 * 1024 - rule.len()));
+    for text in [byte_order_mark, no_room_for_the_header] {
+        fs::write(&list, &text).unwrap();
+        assert!(
+            !gatelord(&["check", &list]).status.success(),
+            "{}",
+            text.len()
+        );
+    }
+}
