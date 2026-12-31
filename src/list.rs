@@ -59,6 +59,15 @@ impl List {
         rule.into_iter().flatten().map(String::as_str).collect()
     }
 
+    /// The accounts the list names on `server`, each with the people allowed.
+    pub fn accounts(&self, server: &str) -> Vec<(&str, Vec<&str>)> {
+        let here = self.rules.iter().filter(|((name, _), _)| name == server);
+        here.map(|((_, account), names)| {
+            (account.as_str(), names.iter().map(String::as_str).collect())
+        })
+        .collect()
+    }
+
     /// Plain keys allowed to log in.
     pub fn keys(&self, server: &str, account: &str) -> Vec<&str> {
         let keys: BTreeSet<&str> = self

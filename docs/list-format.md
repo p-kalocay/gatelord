@@ -56,8 +56,9 @@ A certificate principal equal to the account name (for example `root`) is not en
 ## Check and publish
 
 ```bash
+# on the publisher
 gatelord check /etc/gatelord/list.toml   # prints "/etc/gatelord/list.toml: ok"
-gatelord publish                         # prints "gatelord: published list number <n>"
+gatelord publish                         # prints "gatelord: published list number <n> on this machine (<host name>) ..."
 ```
 
 Edits do nothing until `publish`. A list with a mistake is not published, and the old one stays online. The hourly re-sign uses the last **published** list, not your file.

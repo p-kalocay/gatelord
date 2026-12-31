@@ -30,7 +30,10 @@ pub fn check_age(issued: u64, now: u64) -> Result<(), String> {
     if now.saturating_sub(issued) > MAX_AGE_SECS {
         Err("list has expired (signed more than 7 days ago)".into())
     } else if issued.saturating_sub(now) > MAX_AHEAD_SECS {
-        Err("list is signed in the future, check the clocks".into())
+        Err(
+            "list is signed in the future, check the clocks of the publisher and this server"
+                .into(),
+        )
     } else {
         Ok(())
     }

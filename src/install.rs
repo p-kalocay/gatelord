@@ -91,6 +91,14 @@ pub fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// For messages, so the reader knows which machine this is.
+pub fn hostname(root: &Path) -> String {
+    fs::read_to_string(root.join("proc/sys/kernel/hostname")).map_or_else(
+        |_| "unknown host name".into(),
+        |name| name.trim().to_owned(),
+    )
+}
+
 pub struct Options {
     pub server: String,
     pub url: String,
@@ -113,7 +121,7 @@ pub fn require_root() -> Result<(), String> {
     if owner("/proc/self")? == 0 {
         Ok(())
     } else {
-        Err("run as root (with --dry-run too, to read the sshd settings)".into())
+        Err("run as root on this server (with --dry-run too, to read the sshd settings)".into())
     }
 }
 
@@ -148,7 +156,9 @@ fn download_into(options: &Options, dir: &Path) -> Result<List, String> {
         Outcome::Updated(_) => Ok(signed::read_verified(&state.join("current"), &signers)?
             .1
             .list),
-        Outcome::Unreachable(why) => Err(format!("cannot download the list: {why}")),
+        Outcome::Unreachable(why) => Err(format!(
+            "cannot download the list from the publisher: {why}"
+        )),
         Outcome::Unchanged => Err("unexpected: list unchanged in an empty directory".into()),
     }
 }
@@ -177,6 +187,37 @@ fn signer_file(options: &Options) -> Result<String, String> {
 fn root_access(list: &List, server: &str, trusts_user_ca: bool) -> bool {
     !list.keys(server, "root").is_empty()
         || (trusts_user_ca && !list.principals(server, "root").is_empty())
+}
+
+/// The list section for one account, as it is written in the list file.
+fn section(server: &str, account: &str) -> String {
+    if server.contains('.') {
+        format!("[\"{server}\".{account}]")
+    } else {
+        format!("[{server}.{account}]")
+    }
+}
+
+/// One line per account, with names only.
+fn allowed_here(list: &List, server: &str) -> String {
+    let lines: String = list
+        .accounts(server)
+        .into_iter()
+        .map(|(account, names)| {
+            let names = if names.is_empty() {
+                "nobody".into()
+            } else {
+                names.join(", ")
+            };
+            format!("\n  {account}: {names}")
+        })
+        .collect();
+    if lines.is_empty() {
+        let section = section(server, "<account>");
+        format!("\n  nobody: the list has no {section} section")
+    } else {
+        lines
+    }
 }
 
 /// `--max-filesize` stops a download of unknown size only from curl 8.4 on.
@@ -508,14 +549,15 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         .transpose()?;
 
     check_curl(&host.run("/usr/bin/curl", &["--version"])?)?;
-    host.sshd("-t")
-        .map_err(|e| format!("sshd settings are already broken, fix them first: {e}"))?;
+    host.sshd("-t").map_err(|e| {
+        format!("sshd settings on this machine are already broken, fix them first: {e}")
+    })?;
     let settings = host.sshd("-T")?;
     let overriding = sshd::overriding_match_lines(host.root)?;
     if !options.allow_match && !overriding.is_empty() {
         return Err(format!(
-            "these Match blocks override what gatelord sets, and `sshd -T` does not show it:\n\
-             {}\nremove them, or pass --allow-match",
+            "these Match blocks in this machine's sshd settings override what gatelord sets, and \
+             `sshd -T` does not show it:\n{}\nremove them, or pass --allow-match",
             overriding.join("\n")
         ));
     }
@@ -527,8 +569,8 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         && !host.holds_only_key(path, key)?
     {
         return Err(format!(
-            "sshd already trusts other user CA keys ({path}), which --user-ca would replace. \
-             Pass --replace-user-ca if that is what you want"
+            "sshd on this machine already trusts other user CA keys ({path}), which --user-ca \
+             would replace. Pass --replace-user-ca if that is what you want"
         ));
     }
     // Our drop-in comes first, so a command set elsewhere would silently stop being asked.
@@ -544,8 +586,8 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         let found = other_commands.join("\n");
         if !options.replace_ssh_commands {
             return Err(format!(
-                "sshd already has commands that gatelord would replace, ending the logins they \
-                 allow:\n{found}\nPass --replace-ssh-commands if that is what you want"
+                "sshd on this machine already has commands that gatelord would replace, ending the \
+                 logins they allow:\n{found}\nPass --replace-ssh-commands if that is what you want"
             ));
         }
         println!("note: these sshd settings are replaced:\n{found}");
@@ -554,13 +596,18 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         let trusts_user_ca = user_ca.is_some() || other_ca.is_some();
         if !root_access(list, &options.server, trusts_user_ca) {
             return Err(format!(
-                "the list gives no certificate or key access to root on {:?}. Add it to the list, \
-                 or pass --allow-no-root if you have another way in",
-                options.server
+                "the list gives no certificate or key access to root on server {:?}. On the \
+                 publisher, allow someone in {} in the list file and run `gatelord publish`; or \
+                 pass --allow-no-root if you have another way into this machine",
+                options.server,
+                section(&options.server, "root")
             ));
         }
         host.root_may_log_in(&settings).map_err(|why| {
-            format!("{why}: the list would not get you into root. Fix it, or pass --allow-no-root")
+            format!(
+                "{why} on this machine: the list would not get you into root. Fix this \
+                 machine's sshd settings, or pass --allow-no-root"
+            )
         })?;
     }
     if let Some(file) = sshd::value(&settings, "AuthorizedPrincipalsFile")
@@ -583,6 +630,14 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         }
         println!("would download the list into {COPY}, check sshd and restart it, start the timer");
         print!("{DROP_IN}:\n{}", drop_in(user_ca.is_some()));
+        println!(
+            "The list allows on this server:{}",
+            allowed_here(list, &options.server)
+        );
+        println!(
+            "Dry run: nothing was changed on this machine ({}).",
+            hostname(host.root)
+        );
         return Ok(());
     }
 
@@ -683,11 +738,49 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
 
     if result.is_ok() {
         host.remove_tree(SAVED_COPY)?;
+        println!("{}", summary(host, &options.server, list, &before));
     }
     result.map_err(|error: String| {
         let failed = before.restore(host, restarted);
-        report(&error, &failed, "the previous state was restored")
+        report(
+            &error,
+            &failed,
+            "the previous state was restored on this machine",
+        )
     })
+}
+
+/// What a successful install did, for the person who ran it.
+fn summary(host: &Host, server: &str, list: &List, before: &Before) -> String {
+    let mut text = format!(
+        "Done. This machine ({}) is now server \"{server}\". No other machine was changed.\n\
+         Changed on this machine:\n",
+        hostname(host.root)
+    );
+    for path in FILES {
+        if host.path(path).exists() {
+            text.push_str(&format!("  wrote {path}\n"));
+        } else if before.had(path) {
+            text.push_str(&format!("  removed {path}\n"));
+        }
+    }
+    let users = if before.missing_users.is_empty() {
+        format!("{FETCH_USER} and {LOOKUP_USER} were already there")
+    } else {
+        format!("created {}", before.missing_users.join(" and "))
+    };
+    text.push_str(&format!(
+        "  list copy in {COPY}\n\
+         \x20 users: {users}\n\
+         \x20 sshd: restarted; password and keyboard-interactive login are off\n\
+         \x20 gatelord-fetch.timer: downloads the list every 30 seconds\n\
+         The list allows on this server:{}\n\
+         authorized_keys files still work.\n\
+         Keep this session open and test a login from another terminal.\n\
+         To remove, on this machine: {BINARY} uninstall",
+        allowed_here(list, server)
+    ));
+    text
 }
 
 /// The error that stopped us, and whether putting things back worked.
@@ -696,7 +789,7 @@ fn report(error: &str, failed: &[String], restored: &str) -> String {
         format!("{error}\n{restored}")
     } else {
         format!(
-            "{error}\nRESTORE INCOMPLETE, check by hand before logging out:\n{}",
+            "{error}\nRESTORE INCOMPLETE on this machine, check by hand before logging out:\n{}",
             failed.join("\n")
         )
     }
@@ -704,13 +797,16 @@ fn report(error: &str, failed: &[String], restored: &str) -> String {
 
 pub fn uninstall(host: &Host, dry_run: bool, allow_no_root: bool) -> Result<(), String> {
     if !FILES.iter().any(|path| host.path(path).exists()) {
-        return Err("gatelord is not installed here".into());
+        return Err(
+            "gatelord is not installed on this machine (uninstall runs on a server)".into(),
+        );
     }
     // Without the drop-in sshd does not ask gatelord, so removing it takes nothing away.
     if !allow_no_root && host.path(DROP_IN).exists() && !host.root_has_own_key(&host.sshd("-T")?)? {
         return Err(
-            "no key of its own lets root in here (authorized_keys), so uninstalling may lock \
-             you out. Add one, or pass --allow-no-root if you have another way in"
+            "no key of its own lets root in on this machine (authorized_keys), so uninstalling \
+             may lock you out. Fix that on this machine, or pass --allow-no-root if you have \
+             another way in"
                 .into(),
         );
     }
@@ -724,10 +820,15 @@ pub fn uninstall(host: &Host, dry_run: bool, allow_no_root: bool) -> Result<(), 
             println!("  {path}");
         }
         println!("would delete users {FETCH_USER} and {LOOKUP_USER}");
+        println!(
+            "Dry run: nothing was changed on this machine ({}).",
+            hostname(host.root)
+        );
         return Ok(());
     }
 
     // sshd first: it must stop asking gatelord before gatelord goes away.
+    let mut sshd = "sshd had no gatelord setting";
     if let Some((content, mode)) = host.read(DROP_IN)? {
         host.remove(DROP_IN)?;
         if let Err(error) = host.restart_sshd() {
@@ -738,6 +839,7 @@ pub fn uninstall(host: &Host, dry_run: bool, allow_no_root: bool) -> Result<(), 
                 .collect();
             return Err(report(&error, &failed, "nothing was removed"));
         }
+        sshd = "sshd restarted";
     }
     if host.path(TIMER).exists() {
         host.run("systemctl", &["disable", "--now", "gatelord-fetch.timer"])?;
@@ -761,6 +863,12 @@ pub fn uninstall(host: &Host, dry_run: bool, allow_no_root: bool) -> Result<(), 
             host.run("userdel", &[user])?;
         }
     }
+    println!(
+        "Done. Removed gatelord from this machine ({}): {sshd}; its files, timer and users are \
+         gone. authorized_keys files still work. Keep this session open and test a login from \
+         another terminal. The publisher was not changed.",
+        hostname(host.root)
+    );
     Ok(())
 }
 
@@ -1190,6 +1298,17 @@ mod tests {
             *fake.settings.borrow_mut() = "authorizedkeyscommand none\n".into();
             install(host, &options, list, false).unwrap();
         });
+    }
+
+    #[test]
+    fn the_summary_names_who_the_list_lets_in_here() {
+        let list = list_with("[web1.root]\nallow = [\"dana\", \"carl\"]\n[web1.git]\nallow = []\n");
+        assert_eq!(
+            allowed_here(&list, "web1"),
+            "\n  git: nobody\n  root: carl, dana"
+        );
+        let none = allowed_here(&list, "web2");
+        assert!(none.contains("no [web2.<account>] section"), "{none}");
     }
 
     #[test]

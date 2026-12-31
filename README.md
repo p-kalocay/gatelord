@@ -6,6 +6,21 @@ You keep one allow list on one machine (the publisher). The publisher signs it a
 
 **Status: first version. Unit tested and tested with real logins in throwaway containers (`tests/container/`).** Do not put it on a server you cannot reach another way.
 
+## Which machine
+
+The **publisher** holds the list. A **server** is a machine you log in to.
+
+| Command | Run on | Changes |
+|---|---|---|
+| `gatelord check <file>` | publisher | nothing |
+| `gatelord publish` | publisher | the signed list in `/var/lib/gatelord/public/` on the publisher |
+| `gatelord install` | each server | that server only: files, two system users, `sshd` settings (restart, password login off), a timer |
+| `gatelord uninstall` | each server | that server only: removes what `install` added, restarts `sshd` |
+| `gatelord fetch` | server (a timer runs it) | that server's copy of the list |
+| `gatelord principals` / `keys <account>` | server (`sshd` runs them) | nothing |
+
+`install` and `uninstall` take `--dry-run`, which changes nothing. No command changes another machine: servers download the list from the publisher themselves.
+
 ## Quick start
 
 The example has one server, `web1`, and one person, `carl`. It skips the details: read [docs/install.md](docs/install.md) first.
@@ -13,18 +28,20 @@ The example has one server, `web1`, and one person, `carl`. It skips the details
 1. Build the program.
 
 ```bash
+# on your build machine
 cargo build --release      # makes target/release/gatelord
 ```
 
 2. On the publisher (as root), install it, make a signing key with an **empty passphrase**, and write the list.
 
 ```bash
+# on the publisher
 install -m 755 target/release/gatelord /usr/local/bin/gatelord
 mkdir -p /etc/gatelord
 ssh-keygen -t ed25519 -N '' -f /etc/gatelord/list_key
 ```
 
-`/etc/gatelord/list.toml`:
+`/etc/gatelord/list.toml` on the publisher:
 
 ```toml
 [people.carl]
@@ -35,6 +52,7 @@ allow = ["carl"]
 ```
 
 ```bash
+# on the publisher
 gatelord check /etc/gatelord/list.toml
 gatelord publish
 ```
@@ -46,23 +64,16 @@ gatelord publish
 5. Copy the program and `list_key.pub` into one folder on the server. There, as root, try first, then install. If the HTTPS certificate comes from your own CA, copy its CA certificate too and add `--ca <file>` to both commands.
 
 ```bash
+# on the server (web1): changes that machine only
 ./gatelord install --server web1 --url https://gatelord.example.com --signer list_key.pub --dry-run
 ./gatelord install --server web1 --url https://gatelord.example.com --signer list_key.pub
 ```
 
 Keep your session open and [test the logins](docs/install.md#steps) from a second terminal.
 
-## Commands
+## Options
 
-| Command | Where | What |
-|---|---|---|
-| `gatelord check <file>` | publisher | find mistakes in the list |
-| `gatelord publish [--resign] [--list <file>] [--key <file>] [--out <dir>]` | publisher | sign the list and put it online. `--resign` signs the last published list again |
-| `gatelord fetch [--require]` | server | download and verify. A timer runs it |
-| `gatelord principals <account>` / `keys <account>` | server | print who may log in. `sshd` runs these |
-| `gatelord install` / `uninstall` | server | set up or remove. Both take `--dry-run` |
-
-`gatelord --help` prints all options, `gatelord --version` the version. On a server the installed program is `/usr/local/lib/gatelord/gatelord`, which is not in `PATH`.
+`gatelord --help` prints all commands and options, `gatelord --version` the version. On a server the installed program is `/usr/local/lib/gatelord/gatelord`, which is not in `PATH`.
 
 ## Docs
 
