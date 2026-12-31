@@ -25,7 +25,7 @@ The commands below use paths in the source folder. If you build on another machi
 
 Needs: OpenSSH (`ssh-keygen`), a web server (nginx here), a TLS certificate, and systemd. Do all of it as root, with the files from `dist/`.
 
-gatelord does not make the TLS certificate; get it yourself, from your own CA or a public one. It must be valid for the name or IP address you give servers in `--url`. `dist/nginx.conf` expects it at `/etc/nginx/tls/gatelord.crt`, and its key at `/etc/nginx/tls/gatelord.key`.
+gatelord does not make the TLS certificate; get it yourself, from your own CA or a public one. It must be valid for the name or IP address you give servers in `--url`. `dist/nginx.conf` expects it at `/etc/nginx/tls/gatelord.crt`, and its key at `/etc/nginx/tls/gatelord.key`. The folder does not exist on a fresh Debian: `install -d -m 700 /etc/nginx/tls`.
 
 1. Install the program. The unit in `dist/` expects this path.
 
@@ -40,7 +40,7 @@ mkdir -p /etc/gatelord
 ssh-keygen -t ed25519 -N '' -f /etc/gatelord/list_key
 ```
 
-3. Write `/etc/gatelord/list.toml` ([list-format.md](list-format.md)) and publish it.
+3. Write `/etc/gatelord/list.toml` ([list-format.md](list-format.md)) and publish it. Before you have any server, a list that allows nobody is enough: the two lines `[unused.root]` and `allow = []`.
 
 ```bash
 gatelord check /etc/gatelord/list.toml
@@ -49,13 +49,13 @@ gatelord publish
 
 The signed list is now in `/var/lib/gatelord/public/current/` (`list` and `list.sig`).
 
-4. Serve it. Copy `dist/nginx.conf` to `/etc/nginx/conf.d/gatelord.conf`. Set your name and certificate paths. Put your servers' networks in the `allow` line and remove the `#` from `allow` and `deny`. Then:
+4. Serve it. Copy `dist/nginx.conf` to `/etc/nginx/conf.d/gatelord.conf`. Set your name and certificate paths. Put your servers' networks in the `allow` line (one `allow` line for each network) and remove the `#` from `allow` and `deny`. On Debian, nginx's default site also serves plain HTTP on port 80; if you do not use it, remove it: `rm /etc/nginx/sites-enabled/default`. Then:
 
 ```bash
 nginx -t && systemctl reload nginx
 ```
 
-`nginx.conf` must include `conf.d/*.conf` inside `http { }`, or the file is silently ignored. Stock Arch does not: run `mkdir -p /etc/nginx/conf.d`, copy the file, and add `include /etc/nginx/conf.d/*.conf;` inside `http { }`. Then test from a machine that the `allow` line lets in (others get 403):
+`nginx.conf` must include `conf.d/*.conf` inside `http { }`, or the file is silently ignored. Stock Arch does not: run `mkdir -p /etc/nginx/conf.d`, copy the file, and add `include /etc/nginx/conf.d/*.conf;` inside `http { }`. Then test from a machine that the `allow` line lets in (others get 403, the publisher itself over `127.0.0.1` too):
 
 ```bash
 curl https://gatelord.example.com/list      # with your own CA: add --cacert ca.crt
@@ -129,6 +129,8 @@ ssh-keygen -s user_ca -I dana -n dana -V +1d dana.pub      # makes dana-cert.pub
   --signer list_key.pub --ca ca.crt --user-ca user_ca.pub --dry-run
 ```
 
+If people use only plain keys, leave out `--user-ca user_ca.pub`.
+
 A passing dry run does not guarantee that the install passes. The download as the `gatelord-fetch` user, the check that `sshd` really uses gatelord's settings (nothing set before them) and the `sshd` restart happen only for real. If one fails, the previous state is restored.
 
 4. Run it again without `--dry-run`. On success it may print a note, or nothing.
@@ -182,7 +184,7 @@ In `sshd`, gatelord sets:
 
 `authorized_keys` files keep working.
 
-A server that already trusts a user CA keeps it if you leave out `--user-ca`. Certificates from it then need a listed name too.
+A server that already trusts a user CA keeps it if you leave out `--user-ca`. Certificates from it then need a listed name too. On a server with no earlier user CA, certificate logins are then refused.
 
 ### When install stops
 
@@ -190,7 +192,7 @@ It leaves or restores the previous state. If it prints `RESTORE INCOMPLETE`, che
 
 | Reason | Way past it |
 |---|---|
-| the list gives root no access, or `PermitRootLogin`, `PubkeyAuthentication`, `AllowUsers`, `AllowGroups`, `DenyUsers` or `DenyGroups` would keep you out of `root` | fix it, or `--allow-no-root` |
+| the list gives root no access (without a user CA, only a person with a `keys` entry counts), or `PermitRootLogin`, `PubkeyAuthentication`, `AllowUsers`, `AllowGroups`, `DenyUsers` or `DenyGroups` would keep you out of `root` | fix it, or `--allow-no-root` |
 | a `Match` block in `sshd_config` or an included file sets something that decides who gets in, or gatelord cannot follow an `Include` | remove it, or `--allow-match` |
 | `--user-ca` would replace other keys in `TrustedUserCAKeys` | `--replace-user-ca` |
 | `AuthorizedKeysCommand` or `AuthorizedPrincipalsCommand` is already set (LDAP or SSSD tools do this. Stock Arch ships a systemd `userdbctl` drop-in that sets `AuthorizedKeysCommand`, so you need the option there) | `--replace-ssh-commands`. Logins that depend on that command end; `uninstall` brings it back |
