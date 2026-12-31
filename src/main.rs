@@ -13,18 +13,41 @@ use std::process::ExitCode;
 use install::{CONFIG, COPY, Host, SIGNERS};
 use lookup::Kind;
 
-const USAGE: &str = "usage:
-  gatelord check <file>
-  gatelord publish [--resign] [--list <file>] [--key <file>] [--out <dir>]
-  gatelord fetch [--require]
-  gatelord principals <account>
-  gatelord keys <account>
-  gatelord install --server <name> --url https://... --signer <list_key.pub>
-                   [--ca <file>] [--user-ca <file>] [--replace-user-ca]
-                   [--replace-ssh-commands] [--allow-no-root] [--allow-match] [--dry-run]
-  gatelord uninstall [--allow-no-root] [--dry-run]
-  gatelord --help | -h
-  gatelord --version | -V";
+const USAGE: &str = "usage: gatelord <command> [options]
+
+The publisher holds the allow list. A server is a machine you log in to.
+
+On the publisher
+  gatelord check <file>           find mistakes in a list file; changes nothing
+  gatelord publish [options]      sign the list on this machine and put it online
+      --list <file>               list file to publish (default /etc/gatelord/list.toml)
+      --key <file>                signing key (default /etc/gatelord/list_key)
+      --out <dir>                 folder the web server serves (default /var/lib/gatelord/public)
+      --resign                    sign the last published list again, not the list file
+
+On a server (changes THIS machine)
+  gatelord install --server <name> --url https://... --signer <list_key.pub> [options]
+                                  set up gatelord here; restarts sshd, turns password login off
+      --server <name>             this machine's name in the list
+      --url https://...           where the publisher serves the list
+      --signer <list_key.pub>     the publisher's public key; only lists it signed are accepted
+      --ca <file>                 CA of the publisher's TLS certificate, if it is your own
+      --user-ca <file>            public key of your SSH user CA, to allow certificate logins
+      --replace-user-ca           let --user-ca replace the user CA keys sshd trusts now
+      --replace-ssh-commands      replace AuthorizedKeysCommand / AuthorizedPrincipalsCommand
+      --allow-no-root             go on although the list does not get you into root
+      --allow-match               go on although Match blocks in sshd_config override gatelord
+      --dry-run                   check and print what would happen; changes nothing
+  gatelord uninstall [options]    remove gatelord from this machine; restarts sshd
+      --allow-no-root             go on although root may have no other way in
+      --dry-run                   print what would be removed; changes nothing
+  gatelord fetch [--require]      download the list to this machine's copy; a timer runs it
+      --require                   fail if the publisher cannot be reached
+  gatelord principals <account>   print the names that may log in as <account>; sshd runs it
+  gatelord keys <account>         print the keys that may log in as <account>; sshd runs it
+
+  gatelord --help | -h            print this
+  gatelord --version | -V         print the version";
 
 const PUBLISH_LIST: &str = "/etc/gatelord/list.toml";
 const PUBLISH_KEY: &str = "/etc/gatelord/list_key";
@@ -91,14 +114,23 @@ fn publish(options: &[&str]) -> Result<(), String> {
         *target = options.next().ok_or(USAGE)?;
     }
     let serial = publish::publish(Path::new(list), Path::new(key), Path::new(out), resign)?;
-    println!("gatelord: published list number {serial}");
+    let what = if resign {
+        "the last published list, signed again; the list file was not read".into()
+    } else {
+        format!("from {list}")
+    };
+    println!(
+        "gatelord: published list number {serial} on this machine ({}) to {out} ({what}). \
+         Servers get it at their next download.",
+        install::hostname(Path::new("/"))
+    );
     Ok(())
 }
 
 fn fetch(require: bool) -> Result<(), String> {
     // A run as another user would leave files the service cannot replace.
     if install::owner("/proc/self")? != install::owner(COPY)? {
-        return Err("run it as: systemctl start gatelord-fetch.service".into());
+        return Err("on this server, run it as: systemctl start gatelord-fetch.service".into());
     }
     let config = fetch::Config::read(Path::new(CONFIG))?;
     let mut outcome = fetch::fetch(&config, Path::new(SIGNERS), Path::new(COPY))
@@ -110,7 +142,7 @@ fn fetch(require: bool) -> Result<(), String> {
         fetch::Outcome::Updated(serial) => println!("gatelord: list updated to number {serial}"),
         fetch::Outcome::Unchanged => {}
         fetch::Outcome::Unreachable(why) => {
-            println!("gatelord: server unreachable, keeping the last copy: {why}");
+            println!("gatelord: publisher unreachable, keeping the last copy: {why}");
         }
     }
     Ok(())
@@ -179,6 +211,7 @@ fn install(args: &[&str]) -> Result<(), String> {
         replace_ssh_commands,
     };
     install::require_root()?;
+    println!("{}", banner(&options, dry_run));
     let list = install::download_once(&options)?;
     let host = Host {
         root: Path::new("/"),
@@ -188,6 +221,22 @@ fn install(args: &[&str]) -> Result<(), String> {
         install::ignore_hangups();
     }
     install::install(&host, &options, &list, dry_run)
+}
+
+/// Said before anything happens: which machine, and what stays untouched.
+fn banner(options: &install::Options, dry_run: bool) -> String {
+    let does = if dry_run {
+        "gatelord install --dry-run: checks setting up"
+    } else {
+        "gatelord install: sets up"
+    };
+    format!(
+        "{does} THIS machine ({}) as server \"{}\" in the list.\n\
+         It gets the list from {} and changes nothing on the publisher or any other machine.",
+        install::hostname(Path::new("/")),
+        options.server,
+        options.url
+    )
 }
 
 fn uninstall(args: &[&str]) -> Result<(), String> {

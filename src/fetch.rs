@@ -88,7 +88,9 @@ impl Outcome {
     /// For a caller that needs proof that the download works.
     pub fn require(self) -> Result<Outcome, String> {
         match self {
-            Outcome::Unreachable(why) => Err(format!("cannot download the list: {why}")),
+            Outcome::Unreachable(why) => Err(format!(
+                "cannot download the list from the publisher: {why}"
+            )),
             done => Ok(done),
         }
     }
