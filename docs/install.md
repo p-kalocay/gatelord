@@ -203,6 +203,16 @@ The timer runs `fetch`, which succeeds when the publisher is unreachable. `fetch
 runuser -u gatelord-fetch -- /usr/local/lib/gatelord/gatelord fetch --require
 ```
 
+### Remove the old keys
+
+`authorized_keys` files keep working after `install`, so removing a person from the list does not block a key that is still in such a file. To make the list the only way in on a server:
+
+1. Put the person's key in the list, `publish`, and log in once.
+2. Move the old `authorized_keys` files aside (keep the copy), for each account the list covers.
+3. From a second terminal, log in again. Keep the first session open until it works.
+
+You can keep a spare key in `authorized_keys` on some servers and not on others. A server **without** one refuses SSH when the list is unusable (for example, no publisher for 7 days): you need its console. `uninstall` then refuses without `--allow-no-root`.
+
 ### What install changes
 
 | What | Path |

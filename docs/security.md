@@ -2,7 +2,7 @@
 
 What gatelord protects, what happens when something breaks, and how to get back in.
 
-**Status: unit tested and tested with real logins in throwaway containers** (`tests/container/`). Not yet run on a server in daily use.
+**Status: unit tested and tested with real logins in throwaway containers** (`tests/container/`). In use for a short time only.
 
 ## Trust
 
