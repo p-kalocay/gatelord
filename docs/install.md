@@ -211,7 +211,7 @@ runuser -u gatelord-fetch -- /usr/local/lib/gatelord/gatelord fetch --require
 2. Move the old `authorized_keys` files aside (keep the copy), for each account the list covers.
 3. From a second terminal, log in again. Keep the first session open until it works.
 
-You can keep a spare key in `authorized_keys` on some servers and not on others. A server **without** one refuses SSH when the list is unusable (for example, no publisher for 7 days): you need its console. `uninstall` then refuses without `--allow-no-root`.
+You can keep a spare key in `authorized_keys` on some servers and not on others ([hosts that keep a spare key](security.md#hosts-that-keep-a-spare-key)). A server **without** one refuses SSH when the list is unusable (for example, no publisher for 7 days): you need its console. `uninstall` then refuses without `--allow-no-root`.
 
 ### What install changes
 

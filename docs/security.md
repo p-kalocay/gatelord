@@ -44,13 +44,25 @@ A server accepts a list only if the signature is right, its number is not lower 
 
 ## Emergency key
 
-A plain SSH key in root's `authorized_keys` on every server. It does not depend on gatelord, the publisher or the list.
+A plain SSH key in root's `authorized_keys`. It does not depend on gatelord, the publisher or the list. Put one on every server before you install. Which servers keep it afterwards is your choice (see below).
 
 1. Make a key that you keep offline and use for nothing else.
 2. Add its public key to `/root/.ssh/authorized_keys`, as a line **without options** (`uninstall` only counts such lines).
 3. Log in with it before you install gatelord, and again after.
 
 Do not put it in the allow list. It is not removed by anything gatelord does.
+
+## Hosts that keep a spare key
+
+You do not have to choose one way for all servers. A common split: the servers you need to repair things keep a key in `authorized_keys` as a backup way in; the rest rely on the list only.
+
+| Host (example) | Keeps a key in `authorized_keys` | If the list is unusable |
+|---|---|---|
+| the publisher | yes | SSH still works, so you can fix the publisher |
+| the CA, git or hypervisor hosts | yes | SSH still works |
+| `web1`, `web2` | no | SSH refused; use the machine's console |
+
+Keep your own record of which server is which. Whatever key stays in `authorized_keys` keeps working after you remove it from the list. For a host without one, make sure you can reach its console, and how to remove the old files is in [install.md](install.md#remove-the-old-keys).
 
 ## Way back
 
