@@ -4,9 +4,25 @@ gatelord has two roles. The **publisher** holds the allow list and the signing k
 
 Read [security.md](security.md) before you install a server.
 
+## Which machine
+
+The **publisher** holds the list. A **server** is a machine you log in to.
+
+| Command | Run on | Changes |
+|---|---|---|
+| `gatelord check <file>` | publisher | nothing |
+| `gatelord publish` | publisher | the signed list in `/var/lib/gatelord/public/` on the publisher |
+| `gatelord install` | each server | that server only: files, two system users, `sshd` settings (restart, password login off), a timer |
+| `gatelord uninstall` | each server | that server only: removes what `install` added, restarts `sshd` |
+| `gatelord fetch` | server (a timer runs it) | that server's copy of the list |
+| `gatelord principals` / `keys <account>` | server (`sshd` runs them) | nothing |
+
+`install` and `uninstall` take `--dry-run`, which changes nothing. No command changes another machine: servers download the list from the publisher themselves.
+
 ## Build
 
 ```bash
+# on your build machine
 git clone https://github.com/p-kalocay/gatelord
 cd gatelord
 cargo build --release      # makes target/release/gatelord
@@ -30,12 +46,14 @@ gatelord does not make the TLS certificate; get it yourself, from your own CA or
 1. Install the program. The unit in `dist/` expects this path.
 
 ```bash
+# on the publisher
 install -m 755 target/release/gatelord /usr/local/bin/gatelord
 ```
 
 2. Make the folder and the signing key. The passphrase must be empty (`-N ''`), or the hourly re-sign fails. That leaves the file permissions as the key's only protection ([security.md](security.md#limits)): keep it owned by root, mode 600.
 
 ```bash
+# on the publisher
 mkdir -p /etc/gatelord
 ssh-keygen -t ed25519 -N '' -f /etc/gatelord/list_key
 ```
@@ -43,6 +61,7 @@ ssh-keygen -t ed25519 -N '' -f /etc/gatelord/list_key
 3. Write `/etc/gatelord/list.toml` ([list-format.md](list-format.md)) and publish it. Before you have any server, a list that allows nobody is enough: the two lines `[unused.root]` and `allow = []`.
 
 ```bash
+# on the publisher
 gatelord check /etc/gatelord/list.toml
 gatelord publish
 ```
@@ -52,12 +71,14 @@ The signed list is now in `/var/lib/gatelord/public/current/` (`list` and `list.
 4. Serve it. Copy `dist/nginx.conf` to `/etc/nginx/conf.d/gatelord.conf`. Set your name and certificate paths. Put your servers' networks in the `allow` line (one `allow` line for each network) and remove the `#` from `allow` and `deny`. On Debian, nginx's default site also serves plain HTTP on port 80; if you do not use it, remove it: `rm /etc/nginx/sites-enabled/default`. Then:
 
 ```bash
+# on the publisher
 nginx -t && systemctl reload nginx
 ```
 
 `nginx.conf` must include `conf.d/*.conf` inside `http { }`, or the file is silently ignored. Stock Arch does not: run `mkdir -p /etc/nginx/conf.d`, copy the file, and add `include /etc/nginx/conf.d/*.conf;` inside `http { }`. Then test from a machine that the `allow` line lets in (others get 403, the publisher itself over `127.0.0.1` too):
 
 ```bash
+# on a server, or another machine the allow line lets in
 curl https://gatelord.example.com/list      # with your own CA: add --cacert ca.crt
 ```
 
@@ -66,6 +87,7 @@ It must print the list, starting with `serial =`.
 5. Sign it again every hour. A server refuses a list signed more than 7 days ago.
 
 ```bash
+# on the publisher
 cp dist/gatelord-resign.service dist/gatelord-resign.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now gatelord-resign.timer
@@ -81,6 +103,7 @@ Back up `/etc/gatelord/`, and encrypt the backup. Whoever has `list_key` decides
 **Update the program:** build the new version (`git pull`, then `cargo build --release`), copy it over as under [Build](#build), and run on the publisher, from that folder:
 
 ```bash
+# on the publisher
 install -m 755 target/release/gatelord /usr/local/bin/gatelord
 cp dist/gatelord-resign.service dist/gatelord-resign.timer /etc/systemd/system/   # if you did not edit them
 systemctl daemon-reload
@@ -115,6 +138,7 @@ If you replace your own CA, first run `install` on every server with a `--ca` fi
 A certificate works when one of its principals is the person's name in the list. For a person `dana`, with your CA key `user_ca`:
 
 ```bash
+# on the machine that holds your user CA key
 ssh-keygen -s user_ca -I dana -n dana -V +1d dana.pub      # makes dana-cert.pub, valid for a day
 ```
 
@@ -122,9 +146,10 @@ ssh-keygen -s user_ca -I dana -n dana -V +1d dana.pub      # makes dana-cert.pub
 
 1. Put an emergency key in root's `authorized_keys` and test it ([security.md](security.md#emergency-key)).
 2. On the publisher, add the server to the list (a section such as `[web1.root]`) **and run `gatelord publish`**: servers only see the published list. Give at least one person access to `root`, or install stops.
-3. On the server, as root, try it. `--dry-run` downloads the list and checks, and prints what it would write. It changes nothing.
+3. On the server, as root, try it. `--dry-run` downloads the list and checks, and prints what it would write and who the list allows there. It changes nothing.
 
 ```bash
+# on the server (web1): changes that machine only
 ./gatelord install --server web1 --url https://gatelord.example.com \
   --signer list_key.pub --ca ca.crt --user-ca user_ca.pub --dry-run
 ```
@@ -133,10 +158,26 @@ If people use only plain keys, leave out `--user-ca user_ca.pub`.
 
 A passing dry run does not guarantee that the install passes. The download as the `gatelord-fetch` user, the check that `sshd` really uses gatelord's settings (nothing set before them) and the `sshd` restart happen only for real. If one fails, the previous state is restored.
 
-4. Run it again without `--dry-run`. On success it may print a note, or nothing.
+4. Run it again without `--dry-run`. It first says which machine it sets up. On success it ends like this:
+
+```
+Done. This machine (web1) is now server "web1". No other machine was changed.
+Changed on this machine:
+  wrote /etc/ssh/sshd_config.d/00-gatelord.conf
+  ...
+  users: created gatelord-fetch and gatelord-lookup
+  sshd: restarted; password and keyboard-interactive login are off
+  gatelord-fetch.timer: downloads the list every 30 seconds
+The list allows on this server:
+  root: carl
+authorized_keys files still work.
+Keep this session open and test a login from another terminal.
+To remove, on this machine: /usr/local/lib/gatelord/gatelord uninstall
+```
 5. Keep that session open until the logins work. From a second terminal, on your own machine:
 
 ```bash
+# on your own machine
 ssh root@web1                        # as a person the list allows
 ssh -F none -o IdentitiesOnly=yes -o IdentityAgent=none -i emergency_key root@web1
 ssh-keygen -t ed25519 -N '' -f unlisted_key      # a throwaway key that is nowhere
@@ -149,6 +190,7 @@ The first two must log in; the last must fail with `Permission denied`. `-F none
 Then on the server:
 
 ```bash
+# on the server
 /usr/local/lib/gatelord/gatelord principals root      # names allowed
 /usr/local/lib/gatelord/gatelord keys root            # keys allowed
 systemctl list-timers gatelord-fetch.timer
@@ -157,6 +199,7 @@ systemctl list-timers gatelord-fetch.timer
 The timer runs `fetch`, which succeeds when the publisher is unreachable. `fetch --require` fails instead; `install` uses it to prove that the download works. To check that by hand:
 
 ```bash
+# on the server
 runuser -u gatelord-fetch -- /usr/local/lib/gatelord/gatelord fetch --require
 ```
 
@@ -212,7 +255,7 @@ Run `install` again, from the new program, with **all** the options. Leaving out
 | `list has expired` | the publisher's `gatelord-resign.timer`, and the server's way to the publisher |
 | `list is signed in the future` | the clocks |
 | changes do not arrive | did you run `gatelord publish`? Then `journalctl -u gatelord-fetch.service` |
-| `server unreachable, keeping the last copy` | the URL, the network, the TLS certificate (expired?) |
+| `publisher unreachable, keeping the last copy` | the URL, the network, the TLS certificate (expired?) |
 | `download rejected, keeping the last copy` | bad signature, older number or bad clock. A URL that redirects also shows up like this. Once, right after a publish, it can be a switch between the two downloads |
 | `download rejected, ... cannot get list` or `list.sig` | the web server answers with an error. 404: the URL, or the file is missing on the publisher (run `gatelord publish`). 403: nginx `allow`, or file permissions |
 | nginx answers 403 | the `allow` lines, or folder permissions under `/var/lib/gatelord`. `publish` opens the folders it creates to readers, whatever the `umask`; folders that already existed keep their mode (`chmod 755`) |
@@ -223,6 +266,7 @@ Run `install` again, from the new program, with **all** the options. Leaving out
 As root on the server. Read [security.md](security.md#way-back) first.
 
 ```bash
+# on the server: changes that machine only
 /usr/local/lib/gatelord/gatelord uninstall --dry-run
 /usr/local/lib/gatelord/gatelord uninstall
 ```
@@ -234,6 +278,7 @@ It refuses when `root` has no key of its own in `authorized_keys` (a line withou
 Uninstall the servers first: without a publisher, list logins stop when their copy is 7 days old. Then, as root on the publisher:
 
 ```bash
+# on the publisher
 systemctl disable --now gatelord-resign.timer
 rm /etc/systemd/system/gatelord-resign.service /etc/systemd/system/gatelord-resign.timer
 systemctl daemon-reload
