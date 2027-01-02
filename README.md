@@ -25,7 +25,7 @@ The **publisher** holds the list. A **server** is a machine you log in to.
 
 ## Quick start
 
-The example has one server, `web1`, and one person, `carl`. It skips the details: read [docs/install.md](docs/install.md) first.
+The example has one server, `web1`, and one entity, `carl`. It skips the details: read [docs/install.md](docs/install.md) first.
 
 1. Build the program.
 
@@ -46,7 +46,7 @@ ssh-keygen -t ed25519 -N '' -f /etc/gatelord/list_key
 `/etc/gatelord/list.toml` on the publisher:
 
 ```toml
-[people.carl]
+[entity.carl]
 keys = ["ssh-ed25519 AAAA..."]   # carl's public key
 
 [web1.root]                      # server "web1", account "root"

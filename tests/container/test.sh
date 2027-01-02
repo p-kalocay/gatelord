@@ -38,11 +38,11 @@ try() {   # try <in|refused> <label> <account> <keyfile>
 # list <deploy allow> <root allow>: writes the editable list on the list server.
 list() {
   put $L /etc/gatelord/list.toml <<L
-[people.alice]
-[people.deploy]
-[people.pat]
+[entity.alice]
+[entity.deploy]
+[entity.pat]
 keys = ["$PLAIN"]
-[people.admin]
+[entity.admin]
 keys = ["$ADMIN"]
 
 [$NAME.deploy]
@@ -243,7 +243,7 @@ try in      "emergency key in authorized_keys" root emergency
 try refused "account not in the list" other alice
 run $S 'journalctl -u ssh --no-pager -o cat | grep -E "Accepted" | tail -n 4'
 try refused "certificate with principal = account name, listed only for another server" deploy deploycert
-try refused "removed person in the server's old AuthorizedPrincipalsFile is refused" deploy bob
+try refused "removed entity in the server's old AuthorizedPrincipalsFile is refused" deploy bob
 
 title "the lookup user cannot write the copy"
 run $S "runuser -u gatelord-lookup -- $GL principals deploy"; [ $rc = 0 ] && has alice; result $? "lookup user can read"

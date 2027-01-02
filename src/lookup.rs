@@ -45,7 +45,7 @@ mod tests {
         let ask = |kind, account| lookup(kind, account, "web1", &signers, &state);
         let publish = |issued: u64| {
             let text = format!(
-                "serial = 1\nissued = {issued}\n[people.carl]\nkeys = [\"{public} carl\"]\n\
+                "serial = 1\nissued = {issued}\n[entity.carl]\nkeys = [\"{public} carl\"]\n\
                  [web1.deploy]\nallow = [\"carl\"]\n[web2.root]\nallow = [\"carl\"]\n"
             );
             put_signed(&state, &dir.path("key"), &text);

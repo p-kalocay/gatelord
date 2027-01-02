@@ -66,7 +66,7 @@ mod tests {
     use super::*;
     use crate::signed::testing::{TempDir, keypair, signers};
 
-    const LIST: &str = "[people.carl]\n[web1.deploy]\nallow = [\"carl\"]\n";
+    const LIST: &str = "[entity.carl]\n[web1.deploy]\nallow = [\"carl\"]\n";
 
     #[test]
     fn serial_rises_and_broken_edits_never_go_live() {
@@ -100,11 +100,11 @@ mod tests {
 
         fs::write(
             &file,
-            format!("[people.eve]\nkeys = [\"ssh-ed25519 AAAAB3Nz\"]\n{LIST}"),
+            format!("[entity.eve]\nkeys = [\"ssh-ed25519 AAAAB3Nz\"]\n{LIST}"),
         )
         .unwrap();
         let error = publish(&file, &key, &out, false).unwrap_err();
-        assert!(error.contains("people.eve"), "{error}");
+        assert!(error.contains("entity.eve"), "{error}");
 
         assert!(publish(&file, &dir.path("no-key"), &out, false).is_err());
         assert_eq!(read().1.serial, second);
