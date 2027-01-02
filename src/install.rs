@@ -597,7 +597,7 @@ pub fn install(host: &Host, options: &Options, list: &List, dry_run: bool) -> Re
         if !root_access(list, &options.server, trusts_user_ca) {
             return Err(format!(
                 "the list gives no certificate or key access to root on server {:?}. On the \
-                 publisher, allow someone in {} in the list file and run `gatelord publish`; or \
+                 publisher, allow an entity in {} in the list file and run `gatelord publish`; or \
                  pass --allow-no-root if you have another way into this machine",
                 options.server,
                 section(&options.server, "root")
@@ -1031,7 +1031,7 @@ mod tests {
 
     fn list_with(rule: &str) -> List {
         list::parse(&format!(
-            "[people.carl]\n[people.dana]\nkeys = [\"ssh-ed25519 AAAAB3Nz\"]\n{rule}"
+            "[entity.carl]\n[entity.dana]\nkeys = [\"ssh-ed25519 AAAAB3Nz\"]\n{rule}"
         ))
         .unwrap()
     }

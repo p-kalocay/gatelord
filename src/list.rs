@@ -8,6 +8,8 @@ use crate::signed;
 
 pub const MAX_LIST_BYTES: usize = 1024 * 1024;
 
+const ENTITY: &str = "entity";
+/// The spelling before `entity`, still read so that a list in use keeps working.
 const PEOPLE: &str = "people";
 /// The fields `publish` writes on top, so no server can be called like one.
 const HEADER: [&str; 2] = ["serial", "issued"];
@@ -25,7 +27,7 @@ const KEY_TYPES: [&str; 7] = [
 #[derive(Debug)]
 pub struct List {
     /// name -> keys, each "type base64"
-    people: BTreeMap<String, Vec<String>>,
+    entities: BTreeMap<String, Vec<String>>,
     /// (server, account) -> names
     rules: BTreeMap<(String, String), BTreeSet<String>>,
 }
@@ -41,11 +43,11 @@ pub struct Signed {
 impl List {
     /// Asks OpenSSH about every key; for the publisher, too slow for each login.
     pub fn check_keys(&self) -> Result<(), String> {
-        for (name, keys) in &self.people {
+        for (name, keys) in &self.entities {
             for key in keys {
                 if !signed::valid_key(key)? {
                     return Err(format!(
-                        "people.{name}: OpenSSH cannot read this key: {key:?}"
+                        "entity.{name}: OpenSSH cannot read this key: {key:?}"
                     ));
                 }
             }
@@ -53,13 +55,13 @@ impl List {
         Ok(())
     }
 
-    /// Certificate principals allowed to log in: the names of the people.
+    /// Certificate principals allowed to log in: the names of the entities.
     pub fn principals(&self, server: &str, account: &str) -> Vec<&str> {
         let rule = self.rules.get(&(server.to_owned(), account.to_owned()));
         rule.into_iter().flatten().map(String::as_str).collect()
     }
 
-    /// The accounts the list names on `server`, each with the people allowed.
+    /// The accounts the list names on `server`, each with the entities allowed.
     pub fn accounts(&self, server: &str) -> Vec<(&str, Vec<&str>)> {
         let here = self.rules.iter().filter(|((name, _), _)| name == server);
         here.map(|((_, account), names)| {
@@ -73,7 +75,7 @@ impl List {
         let keys: BTreeSet<&str> = self
             .principals(server, account)
             .into_iter()
-            .flat_map(|name| &self.people[name])
+            .flat_map(|name| &self.entities[name])
             .map(String::as_str)
             .collect();
         keys.into_iter().collect()
@@ -118,13 +120,17 @@ fn take_number(table: &mut Table, field: &str) -> Result<u64, String> {
 }
 
 fn from_table(mut table: Table) -> Result<List, String> {
-    let mut people = BTreeMap::new();
-    if let Some(value) = table.remove(PEOPLE) {
-        for (name, person) in into_table(value, PEOPLE)? {
+    let mut entities = BTreeMap::new();
+    for section in [ENTITY, PEOPLE] {
+        let Some(value) = table.remove(section) else {
+            continue;
+        };
+        for (name, entity) in into_table(value, section)? {
             check_name(&name)?;
-            let at = format!("people.{name}");
-            let keys = person_keys(person, &at)?;
-            people.insert(name, keys);
+            let keys = entity_keys(entity, &format!("{section}.{name}"))?;
+            if entities.insert(name.clone(), keys).is_some() {
+                return Err(format!("{name:?} is in both [{ENTITY}] and [{PEOPLE}]"));
+            }
         }
     }
     let mut rules = BTreeMap::new();
@@ -137,7 +143,7 @@ fn from_table(mut table: Table) -> Result<List, String> {
         check_name(&server)?;
         for (account, rule) in into_table(accounts, &server)? {
             check_name(&account)?;
-            let names = allowed_names(rule, &format!("{server}.{account}"), &people)?;
+            let names = allowed_names(rule, &format!("{server}.{account}"), &entities)?;
             rules.insert((server.clone(), account), names);
         }
     }
@@ -145,10 +151,10 @@ fn from_table(mut table: Table) -> Result<List, String> {
     if rules.is_empty() {
         return Err("no [<server>.<account>] section in the list".into());
     }
-    Ok(List { people, rules })
+    Ok(List { entities, rules })
 }
 
-fn person_keys(value: Value, at: &str) -> Result<Vec<String>, String> {
+fn entity_keys(value: Value, at: &str) -> Result<Vec<String>, String> {
     let mut fields = into_table(value, at)?;
     let keys = match fields.remove("keys") {
         Some(value) => strings(value, &format!("{at}.keys"))?,
@@ -161,7 +167,7 @@ fn person_keys(value: Value, at: &str) -> Result<Vec<String>, String> {
 fn allowed_names(
     value: Value,
     at: &str,
-    people: &BTreeMap<String, Vec<String>>,
+    entities: &BTreeMap<String, Vec<String>>,
 ) -> Result<BTreeSet<String>, String> {
     let mut fields = into_table(value, at)?;
     let allow = fields
@@ -169,8 +175,8 @@ fn allowed_names(
         .ok_or_else(|| format!("{at}: `allow` is missing"))?;
     no_more_fields(&fields, at)?;
     let names = strings(allow, &format!("{at}.allow"))?;
-    if let Some(unknown) = names.iter().find(|name| !people.contains_key(*name)) {
-        return Err(format!("{at}: {unknown:?} is not in [people]"));
+    if let Some(unknown) = names.iter().find(|name| !entities.contains_key(*name)) {
+        return Err(format!("{at}: {unknown:?} is not in [entity]"));
     }
     Ok(names.into_iter().collect())
 }
@@ -251,8 +257,8 @@ mod tests {
 
     fn example() -> String {
         format!(
-            "[people.carl]\nkeys = [\"{KEY} carl@laptop\"]\n\n\
-             [people.dana]\n\n\
+            "[entity.carl]\nkeys = [\"{KEY} carl@laptop\"]\n\n\
+             [entity.dana]\n\n\
              [web1.deploy]\nallow = [\"carl\", \"dana\"]\n"
         )
     }
@@ -267,41 +273,72 @@ mod tests {
     }
 
     #[test]
+    fn reads_entity_and_the_old_people_spelling() {
+        let old = example().replace("[entity.", "[people.");
+        let mixed = example().replace("[entity.dana]", "[people.dana]");
+        for text in [example(), old, mixed] {
+            let list = parse(&text).unwrap();
+            assert_eq!(
+                list.principals("web1", "deploy"),
+                ["carl", "dana"],
+                "{text}"
+            );
+            assert_eq!(list.keys("web1", "deploy"), [KEY], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_in_both_spellings_is_an_error() {
+        let text = format!("{}[people.carl]\n", example());
+        let error = parse(&text).unwrap_err();
+        assert!(error.contains("\"carl\" is in both"), "{error}");
+    }
+
+    #[test]
+    fn entity_and_people_are_not_server_names() {
+        for name in ["entity", "people"] {
+            let text = format!("{}[{name}.root]\nallow = []\n", example());
+            let error = parse(&text).unwrap_err();
+            assert!(error.contains(&format!("{name}.root")), "{error}");
+        }
+    }
+
+    #[test]
     fn rejects_bad_lists() {
         let rule = "[web1.deploy]\nallow = []\n";
-        let person = |key: &str| format!("[people.carl]\nkeys = [{key}]\n{rule}");
+        let entity = |key: &str| format!("[entity.carl]\nkeys = [{key}]\n{rule}");
         let bad = [
             String::new(),
             "not toml [".into(),
-            "[people.carl]\n".into(),
+            "[entity.carl]\n".into(),
             format!("serial = 1\n{rule}"),
             "[web1.deploy]\nallow = [\"nobody\"]\n".into(),
             "[web1.deploy]\n".into(),
             "[web1.deploy]\nallow = \"carl\"\n".into(),
             "[web1.deploy]\nallow = [1]\n".into(),
             format!("{rule}extra = 1\n"),
-            format!("[people.carl]\nshell = \"x\"\n{rule}"),
-            format!("[people.deploy]\nallow = []\n{rule}"),
+            format!("[entity.carl]\nshell = \"x\"\n{rule}"),
+            format!("[entity.deploy]\nallow = []\n{rule}"),
             "web1 = 1\n".into(),
             "[web1.deploy.more]\nallow = []\n".into(),
             "[web1.\"-oops\"]\nallow = []\n".into(),
             "[web1.\"a b\"]\nallow = []\n".into(),
             "[web1.\"a\\nb\"]\nallow = []\n".into(),
             "[\"we\\\"b\".deploy]\nallow = []\n".into(),
-            format!("[people.\"-carl\"]\n{rule}"),
-            format!("[people.\"a,b\"]\n{rule}"),
-            format!("[people.\"#a\"]\n{rule}"),
-            format!("[people.\"\"]\n{rule}"),
-            format!("[people.{}]\n{rule}", "a".repeat(65)),
-            person(&format!("'no-pty {KEY}'")),
-            person(&format!("'command=\"sh\" {KEY}'")),
-            person(&format!("\"{KEY}\\nssh-rsa AAAAB3Nz\"")),
-            person(&format!("\"{KEY} x\\r\"")),
-            person("'ssh-ed25519'"),
-            person("'ssh-ed25519 AAAA\"'"),
-            person("'ssh-ed25519 hello'"),
-            person("'ssh-dss AAAAB3Nz'"),
-            person("'ssh-ed25519-cert-v01@openssh.com AAAAB3Nz'"),
+            format!("[entity.\"-carl\"]\n{rule}"),
+            format!("[entity.\"a,b\"]\n{rule}"),
+            format!("[entity.\"#a\"]\n{rule}"),
+            format!("[entity.\"\"]\n{rule}"),
+            format!("[entity.{}]\n{rule}", "a".repeat(65)),
+            entity(&format!("'no-pty {KEY}'")),
+            entity(&format!("'command=\"sh\" {KEY}'")),
+            entity(&format!("\"{KEY}\\nssh-rsa AAAAB3Nz\"")),
+            entity(&format!("\"{KEY} x\\r\"")),
+            entity("'ssh-ed25519'"),
+            entity("'ssh-ed25519 AAAA\"'"),
+            entity("'ssh-ed25519 hello'"),
+            entity("'ssh-dss AAAAB3Nz'"),
+            entity("'ssh-ed25519-cert-v01@openssh.com AAAAB3Nz'"),
             format!("{rule}{}", "#".repeat(MAX_LIST_BYTES)),
         ];
         for text in bad {

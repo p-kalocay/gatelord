@@ -133,9 +133,9 @@ If you replace your own CA, first run `install` on every server with a `--ca` fi
 | the `gatelord` program | | always |
 | `list_key.pub` from the publisher | `--signer` | always |
 | the CA certificate that signed the publisher's TLS certificate | `--ca` | if it is your own CA. With it, only this CA is trusted for the download |
-| the public key of your SSH user CA (one key) | `--user-ca` | if people log in with certificates |
+| the public key of your SSH user CA (one key) | `--user-ca` | if entities log in with certificates |
 
-A certificate works when one of its principals is the person's name in the list. For a person `dana`, with your CA key `user_ca`:
+A certificate works when one of its principals is the entity's name in the list. For an entity `dana`, with your CA key `user_ca`:
 
 ```bash
 # on the machine that holds your user CA key
@@ -145,7 +145,7 @@ ssh-keygen -s user_ca -I dana -n dana -V +1d dana.pub      # makes dana-cert.pub
 ### Steps
 
 1. Put an emergency key in root's `authorized_keys` and test it ([security.md](security.md#emergency-key)).
-2. On the publisher, add the server to the list (a section such as `[web1.root]`) **and run `gatelord publish`**: servers only see the published list. Give at least one person access to `root`, or install stops.
+2. On the publisher, add the server to the list (a section such as `[web1.root]`) **and run `gatelord publish`**: servers only see the published list. Give at least one entity access to `root`, or install stops.
 3. On the server, as root, try it. `--dry-run` downloads the list and checks, and prints what it would write and who the list allows there. It changes nothing.
 
 ```bash
@@ -154,7 +154,7 @@ ssh-keygen -s user_ca -I dana -n dana -V +1d dana.pub      # makes dana-cert.pub
   --signer list_key.pub --ca ca.crt --user-ca user_ca.pub --dry-run
 ```
 
-If people use only plain keys, leave out `--user-ca user_ca.pub`.
+If entities use only plain keys, leave out `--user-ca user_ca.pub`.
 
 A passing dry run does not guarantee that the install passes. The download as the `gatelord-fetch` user, the check that `sshd` really uses gatelord's settings (nothing set before them) and the `sshd` restart happen only for real. If one fails, the previous state is restored.
 
@@ -178,7 +178,7 @@ To remove, on this machine: /usr/local/lib/gatelord/gatelord uninstall
 
 ```bash
 # on your own machine
-ssh root@web1                        # as a person the list allows
+ssh root@web1                        # as an entity the list allows
 ssh -F none -o IdentitiesOnly=yes -o IdentityAgent=none -i emergency_key root@web1
 ssh-keygen -t ed25519 -N '' -f unlisted_key      # a throwaway key that is nowhere
 ssh -F none -o IdentitiesOnly=yes -o IdentityAgent=none -i unlisted_key root@web1
@@ -205,9 +205,9 @@ runuser -u gatelord-fetch -- /usr/local/lib/gatelord/gatelord fetch --require
 
 ### Remove the old keys
 
-`authorized_keys` files keep working after `install`, so removing a person from the list does not block a key that is still in such a file. To make the list the only way in on a server:
+`authorized_keys` files keep working after `install`, so removing an entity from the list does not block a key that is still in such a file. To make the list the only way in on a server:
 
-1. Put the person's key in the list, `publish`, and log in once.
+1. Put the entity's key in the list, `publish`, and log in once.
 2. Move the old `authorized_keys` files aside (keep the copy), for each account the list covers.
 3. From a second terminal, log in again. Keep the first session open until it works.
 
@@ -245,7 +245,7 @@ It leaves or restores the previous state. If it prints `RESTORE INCOMPLETE`, che
 
 | Reason | Way past it |
 |---|---|
-| the list gives root no access (without a user CA, only a person with a `keys` entry counts), or `PermitRootLogin`, `PubkeyAuthentication`, `AllowUsers`, `AllowGroups`, `DenyUsers` or `DenyGroups` would keep you out of `root` | fix it, or `--allow-no-root` |
+| the list gives root no access (without a user CA, only an entity with a `keys` entry counts), or `PermitRootLogin`, `PubkeyAuthentication`, `AllowUsers`, `AllowGroups`, `DenyUsers` or `DenyGroups` would keep you out of `root` | fix it, or `--allow-no-root` |
 | a `Match` block in `sshd_config` or an included file sets something that decides who gets in, or gatelord cannot follow an `Include` | remove it, or `--allow-match` |
 | `--user-ca` would replace other keys in `TrustedUserCAKeys` | `--replace-user-ca` |
 | `AuthorizedKeysCommand` or `AuthorizedPrincipalsCommand` is already set (LDAP or SSSD tools do this. Stock Arch ships a systemd `userdbctl` drop-in that sets `AuthorizedKeysCommand`, so you need the option there) | `--replace-ssh-commands`. Logins that depend on that command end; `uninstall` brings it back |
